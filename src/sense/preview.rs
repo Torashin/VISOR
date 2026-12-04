@@ -12,6 +12,8 @@
 //! luminance whether the detector asked for `Gray8` or `NV12`, so the preview
 //! is a copy of bytes that had to exist anyway.
 
+use crate::sense::person::{DeskRule, PersonBox, at_desk};
+
 /// A detected face, in source-frame pixels.
 ///
 /// `probe` keeps only `height / frame_height` because that is all the state
@@ -23,6 +25,24 @@ pub struct FaceBox {
     pub y: u32,
     pub w: u32,
     pub h: u32,
+}
+
+/// A person the person detector found, in source-frame pixels like
+/// `FaceBox`, with its score in whole percent, whether the bottom of the frame
+/// cuts it off, and whether it passed the desk rule when it was found. The
+/// window re-judges it against the thresholds being dragged, so the preview
+/// shows each rule working while it is tuned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PersonMark {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    /// Rounded down, so "70% sure" never shows for a score the 0.70 rule
+    /// would refuse.
+    pub score: u8,
+    pub touches_bottom: bool,
+    pub at_desk: bool,
 }
 
 /// One frame for the preview, as plain `Send` data.
@@ -39,9 +59,31 @@ pub struct PreviewFrame {
     /// Luminance, `width * height` bytes, no row padding.
     pub luma: Vec<u8>,
     pub faces: Vec<FaceBox>,
+    /// People found on this frame. Empty unless `presence.detector` is
+    /// `"person"` or `"both"`.
+    pub people: Vec<PersonMark>,
 }
 
 impl PreviewFrame {
+    /// Mark the person detector's boxes (frame fractions) on this frame, each
+    /// judged on its own by `rule`.
+    pub fn mark_people(&mut self, boxes: &[PersonBox], rule: &DeskRule) {
+        let (fw, fh) = (self.width as f32, self.height as f32);
+        let px = |v: f32, size: f32| (v * size).round() as u32;
+        self.people = boxes
+            .iter()
+            .map(|b| PersonMark {
+                x: px(b.x, fw),
+                y: px(b.y, fh),
+                w: px(b.w, fw),
+                h: px(b.h, fh),
+                score: (b.score * 100.0).floor() as u8,
+                touches_bottom: b.touches_bottom(),
+                at_desk: at_desk(std::slice::from_ref(b), rule),
+            })
+            .collect();
+    }
+
     /// The ratio the state machine would compute from this frame, so the
     /// window can show the same number the machine acts on rather than a
     /// separately-derived one that could drift from it.
@@ -141,8 +183,60 @@ mod tests {
                     h: 48,
                 },
             ],
+            people: Vec::new(),
         };
         assert_eq!(f.largest_ratio(), Some(0.2), "the largest face wins");
+    }
+
+    #[test]
+    fn person_boxes_are_carried_in_pixels_with_the_desk_verdict() {
+        let mut f = PreviewFrame {
+            width: 640,
+            height: 480,
+            luma: Vec::new(),
+            faces: Vec::new(),
+            people: Vec::new(),
+        };
+        let torso = PersonBox {
+            x: 0.25,
+            y: 0.5,
+            w: 0.5,
+            h: 0.5,
+            score: 0.854,
+        };
+        let far = PersonBox {
+            x: 0.8,
+            y: 0.2,
+            w: 0.1,
+            h: 0.3,
+            score: 0.6,
+        };
+        f.mark_people(&[torso, far], &DeskRule::default());
+        assert_eq!(
+            f.people,
+            vec![
+                PersonMark {
+                    x: 160,
+                    y: 240,
+                    w: 320,
+                    h: 240,
+                    score: 85,
+                    touches_bottom: true,
+                    at_desk: true,
+                },
+                PersonMark {
+                    x: 512,
+                    y: 96,
+                    w: 64,
+                    h: 144,
+                    score: 60,
+                    touches_bottom: false,
+                    at_desk: false,
+                },
+            ]
+        );
+        f.mark_people(&[], &DeskRule::default());
+        assert!(f.people.is_empty(), "a frame with nobody clears the marks");
     }
 
     #[test]
@@ -152,6 +246,7 @@ mod tests {
             height: 4,
             luma: vec![0; 16],
             faces: Vec::new(),
+            people: Vec::new(),
         };
         assert_eq!(f.largest_ratio(), None);
     }

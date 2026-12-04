@@ -3,22 +3,73 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4.svg)](#requirements)
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-CE422B.svg)](Cargo.toml)
-[![No network code](https://img.shields.io/badge/network%20code-none-success.svg)](#privacy)
+
+> **This is a fork.** It is based on [VISOR by SirjohnQC](https://github.com/SirjohnQC/VISOR).
+> The original idea, the design and most of the foundation are theirs, and
+> the credit for them is theirs too. This fork adds features of its own
+> (listed below). It may not keep up with changes made to the original, so
+> for the creator's own version, see their repository.
+
+## What this version adds
+
+This version of VISOR has the following features:
+
+- **Person detection.** A built-in person detector (YOLOX-Nano on Windows ML,
+  no extra download) wakes the screen and keeps it on when you are at the
+  desk but your face is out of view, for example while you stand.
+- **Choice of detector.** Faces only, people only, or both (faces decide and
+  the person detector only logs, so you can compare them).
+- **"A sighting is a sighting".** An option to treat any camera wake as real:
+  no trial period and no snap back to black. If nobody is there, the screen
+  dims again from the top of the ladder.
+- **Live tuning on the preview.** Labelled boxes around each person, live
+  readouts, and controls for each detection rule that save as you let go.
+- **Camera recovery.** A dropped camera stream is restarted at once, a slow
+  start is not mistaken for a fault, and a failed camera is retried after
+  30 s, 1 min and 2 min, then every 5 min. This copes with a webcam plugged
+  into the monitor's USB hub, which drops out as the monitor sleeps and wakes.
+- **Reliable wake from standby.** The wake waits until the monitor has
+  finished going to sleep, counts only a fresh "display on" report from
+  Windows as success, and wakes the monitor again if it falls back asleep.
+- **Motion-triggered checks.** Movement in the camera picture triggers a
+  presence check at once, so VISOR reacts sooner when you arrive and checks
+  less often while nothing moves.
+- **Mu-so speaker standby.** A first-generation Naim Mu-so on the network is
+  put into standby after the monitor has slept and nothing has played for a
+  set time.
+- **A softer greeting chime.** Two short notes that fade out cleanly and are
+  not cut off on Bluetooth speakers.
+- **Settings in the window.** Almost every option can be set in the tuning
+  window (the Mu-so's network address is set in the config file). The window
+  reacts to clicks and drags at once and shows a 10 fps preview.
+- **Start with Windows.** A tick in the tray menu, which Windows' Startup
+  settings also list.
+- **One copy at a time.** Starting VISOR again opens the running copy's
+  window instead.
+- **Click the tray icon** to open the tuning window.
+- **An app icon and version info**, shown in Explorer, Task Manager and the
+  Startup list.
+- **Portable mode.** Config and logs can live beside the exe, for example
+  on a USB stick.
+- **A packaging script** that builds a release zip.
+
+## About VISOR
 
 VISOR is a lightweight Windows background application that uses your webcam
 to decide whether you are physically at the computer, then dims and
 eventually powers down the display when you are not — the way an ASUS OLED
 proximity sensor behaves, but ambient and requiring no ritual. Walk away and
-the panel fades and then goes dark; come back and it is already on.
+the panel fades and then goes dark; come back and it is already on. With
+the person detector on, it can wake as you step up to the desk, before you
+have sat down.
 
-VISOR has no network code at all — not disabled, absent — so nothing it sees
-ever leaves the machine.
+VISOR processes camera frames and checks audio activity on the PC.
 
 ## Requirements
 
 | | |
 |---|---|
-| **OS** | Windows 10 or 11 (uses WinRT face analysis, Direct2D and DDC/CI) |
+| **OS** | Windows 10 or 11 (uses WinRT face analysis, Windows ML, Direct2D and DDC/CI) |
 | **Toolchain** | Rust stable, 2024 edition — `rustup` default toolchain is enough |
 | **Camera** | Any webcam Windows exposes through Media Foundation |
 | **Monitor** | Optional. A DDC/CI-capable monitor gets real backlight dimming; anything else falls back to a black overlay window automatically |
@@ -29,7 +80,7 @@ control and the tray all sit directly on Win32 and WinRT.
 ## Build and run
 
 ```
-git clone https://github.com/SirjohnQC/VISOR.git
+git clone https://github.com/Torashin/VISOR.git
 cd VISOR
 cargo build --release
 ```
@@ -44,35 +95,106 @@ To run the tests, none of which need hardware:
 cargo test --lib
 ```
 
-## Before you trust it: the `Deep` state
+Code comments and this README cite the original design spec as "spec §x.y".
+That spec is in the upstream repository,
+[SirjohnQC/VISOR](https://github.com/SirjohnQC/VISOR), under
+`docs/superpowers/specs/`; this fork does not include it.
 
-At `deep_after` (15 minutes by default) VISOR sends a **DDC/CI power-off
-command** to the monitor, and relies on the panel waking when it sends the
-power-on command back.
+## Install, run, start with Windows, uninstall
 
-**Not every monitor wakes reliably from a DDC power command.** If yours does
-not, you will be left with a dark panel and no software-side way to recover it
-— you would fix it at the monitor itself (power button or input select). This
-has not been verified across hardware.
+VISOR is one file, `visor.exe`, with nothing to install. It needs no admin
+rights and no runtime DLLs; the person-detection model is built in.
 
-If you would rather not find out on your own monitor, push the state out of
-reach until you have tested it deliberately:
+**Install.** Put `visor.exe` in any folder you like, for example
+`%LOCALAPPDATA%\Programs\VISOR`. A release zip from `scripts/package.ps1` (see
+below) holds the exe, this README and the licences.
 
-```toml
-[presence]
-deep_after = "12h"
-```
+**Run.** Double-click `visor.exe`. A tray icon appears and nothing else, which
+is correct. Only one VISOR runs per Windows session: starting it again opens
+the running copy's tuning window instead. Click the tray icon to open the
+tuning window too; right-click it for the menu.
 
-Dimming and blacking are unaffected — those use backlight control and an
-overlay window respectively, and neither can leave the panel unrecoverable.
+**Start with Windows.** Tick **Start with Windows** in the tray menu. VISOR
+adds a `VISOR` value under
+`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` pointing
+at the exe where it is now. The tick shows what Windows actually has, and
+Settings > Apps > Startup lists it too, where you can also turn it off. If
+you move `visor.exe`, start it once from its new place and it updates the
+entry. Another copy started by hand (a fresh build, say) does not take the
+entry over while the registered one still exists. It is off by default.
+
+**Portable mode.** Config and logs normally live in `%APPDATA%\VISOR`. If a
+file named `visor.portable` (it can be empty) or a `config.toml` sits next to
+`visor.exe`, VISOR keeps its config and logs in that folder instead, so the
+whole thing can live on a USB stick.
+
+**Uninstall.**
+
+1. Untick **Start with Windows** in the tray menu (or delete the `VISOR`
+   value from the Run key above).
+2. Choose **Quit**.
+3. Delete `visor.exe`, and `%APPDATA%\VISOR` (or, in portable mode, the
+   folder it ran from).
+
+**Packaging a release.** `powershell -ExecutionPolicy Bypass -File
+scripts/package.ps1` builds the release exe, checks it carries its icon and
+version, and writes `dist/VISOR-<version>/` and `dist/VISOR-<version>.zip`.
+The version comes from `Cargo.toml`. The icon and version are embedded by
+`build.rs` with `windres`, which comes with the WinLibs toolchain; without
+it the build still works but the exe has no icon.
+
+## How `Deep` powers the monitor off
+
+At `deep_after` (15 minutes by default) VISOR puts the display into
+**Windows standby**: the same `SC_MONITORPOWER` mechanism Windows' own
+"Turn off my screen after…" setting uses. Windows stops sending a picture and
+the monitor goes to sleep. The black overlay stays underneath, so a panel that
+wakes on its own shows black, not the desktop.
+
+To wake it, VISOR sends a mouse move of zero distance: the pointer does not
+move, but Windows counts it as input and turns the display on. VISOR then waits
+for Windows to report the display on (`GUID_CONSOLE_DISPLAY_STATE`), and sends
+the move again every 3 seconds until it does, for up to a minute. The wake is
+held until at least 3 seconds after the power-down, so a monitor still going
+to sleep does not miss it, and only a report that arrives after the wake
+counts. For 30 seconds after a confirmed wake, a monitor that falls back
+asleep is woken again. VISOR does not count its own move as you touching the
+mouse. Real input always works too:
+Windows wakes the display for it whatever VISOR is doing.
+
+Why not DDC/CI power-off, which VISOR used to send? On the monitor this was
+tested on, a DDC power-off left the panel deaf to DDC: no wake command reached
+it, and only its power button brought it back. Sending DDC to that monitor
+while it was in standby hung it until it was unplugged. So VISOR sends no DDC
+while the panel is powered down or waking. VISOR restores any brightness it
+changed while the black overlay is up, then gives the monitor 15 seconds
+before a later standby request. If it cannot verify the restore, or the
+brightness command was too recent, `Deep` keeps the black overlay up and
+leaves the monitor awake. A rescan carries a pending restore forward for the
+same physical monitor. If Windows cannot identify that monitor, VISOR keeps
+using the overlay until it can verify the restore or VISOR restarts.
+
+If the webcam is plugged into the monitor's USB ports it can blink out while
+the monitor sleeps or wakes. In `Deep`, for 10 seconds after waking from it,
+and while the display is still settling after VISOR powered it down or woke
+it, a missing camera is not counted as a camera failure. After that, a camera
+that had been delivering frames and stops is closed and reopened once before
+anything counts.
+
+`[display] strategy` chooses how `Deep` powers off:
+
+| `strategy` | `Deep` does |
+|---|---|
+| `"auto"` (default) | Windows standby. With several monitors attached, the black overlay instead, because standby blanks every display. |
+| `"broadcast"` | Windows standby, even with several monitors attached. |
+| `"overlay"` | Never powers off; the black overlay, as in `Away`. |
+| `"ddc"` | DDC/CI power-off (VCP `0xD6` = 4) and DDC power-on to wake. Only for a monitor you have checked wakes from it: run the `ddc_wake_diagnostic` hardware test at the desk. |
 
 ## Privacy
 
-VISOR has no network code. Not disabled, not opt-out — **absent**. There is no
-HTTP client, no socket, no async runtime, and nothing that could acquire one
-transitively; `Cargo.lock` is the proof and the dependency list is deliberately
-closed so it stays checkable. Camera frames are analysed in-process and
-discarded.
+VISOR analyses camera frames in-process and discards them. Its only network
+traffic is playback status and standby commands for an explicitly configured
+Mu-so on the local network. Audio samples and camera frames stay on the PC.
 
 The camera also stays shut while you are using the machine: it opens only
 after `idle_grace` seconds without keyboard or mouse, and closes the moment
@@ -87,20 +209,94 @@ truth about when VISOR is looking.
 | `Watching` | open | full | input idle for `idle_grace` (30s), face still seen |
 | `Dimmed` | open | dimmed to `dim_level`% of saved brightness | no face for `dim_after` (20s) |
 | `Away` | open | black (pixels off, panel still powered) | no face for `away_after` (45s) |
-| `Deep` | open | panel powered off (DPMS) | no face for `deep_after` (15m) |
+| `Deep` | open | display in Windows standby | no face for `deep_after` (15m) |
 | `Paused` | closed | full | you chose Pause from the tray menu |
-| `Degraded` | closed | full | the camera failed 3 times in a row |
+| `Degraded` | closed | full | the camera stopped delivering frames, even after a restart |
 
 With the defaults, standing up dims the panel at roughly 50 seconds after you
 last moved the mouse, blacks it at roughly 75 seconds, and powers it down
 after about 15 minutes. Any input — or, from a reduced state, a confirmed
 face — restores to full brightness immediately; there is no walking back up
 the ladder one rung at a time. `Degraded` shows a warning-coloured tray icon
-and retries the camera every 5 minutes.
+and retries the camera after 30 seconds, 1 minute and 2 minutes, then every 5
+minutes.
+
+## Waking before you sit down
+
+Standing in front of the desk puts your face above the top of a
+monitor-mounted webcam's frame, so the face detector alone only wakes the
+screen once you have sat down. The person detector sees a body instead of a
+face, torso only if need be, and can keep the screen on while you stand at
+the desk:
+
+```toml
+[presence]
+detector = "person"          # "face" (default), "person", or "both" (faces decide, the person detector only logs)
+person_min_area = 0.2        # share of the picture a person must fill to count as at the desk
+confirm_wakes = true         # false: any sighting counts at once, no probation
+```
+
+Earlier versions of this fork had a motion "arrival detector" (`body_wake`,
+`body_min_area`, `body_probation`). It was removed: lighting changes, such as
+a door opening or a lamp, woke the screen, and the person detector does the
+same job without that. A config that still has those keys loads normally;
+they are ignored and dropped on the next save. In face mode only a face (or
+input) wakes the screen.
+
+## A greeting when you come back
+
+VISOR can play a short two-note chime when it sees you return to a monitor it
+had powered off (`Deep`). Returning to a dimmed or black screen stays silent,
+and so does coming back by touching the mouse — you know you are there.
+
+In person mode a person at the desk counts as a face, so their wake is
+greeted at once, the same as a face's.
+
+```toml
+[chime]
+enabled = true
+speaker = "Mu-so"        # part of the name in Settings > Sound; "" = default output
+volume = 40              # 1-100, on top of the speaker's own volume
+connect_timeout = "10s"  # how long to wait for a Bluetooth speaker to connect
+cooldown = "5m"          # at most one greeting per this long
+```
+
+If the speaker is a **paired Bluetooth speaker that is not connected**, VISOR
+asks Windows to connect it first, waits up to `connect_timeout`, then plays.
+It leaves it connected afterwards. A speaker that is switched off or out of
+range just logs a warning; the screen is never held up waiting for it.
+
+Choose **Test chime** from the tray menu to hear it on the configured speaker.
+
+### Mu-so speaker standby
+
+To enable automatic network standby for a first-generation Naim Mu-so, add
+the speaker's IPv4 address to `%APPDATA%\VISOR\config.toml`.
+
+```toml
+[speaker_standby]
+mu_so_address = "192.168.1.42"  # replace with your Mu-so's address
+windows_output = "Mu-so"       # part of its name in Settings > System > Sound
+quiet_period = "5m"
+```
+
+After loading the config, change the delay under **System → Audio → Speaker
+standby after**. Clear `mu_so_address` to turn off automatic speaker standby.
+
+The quiet period starts when the monitor enters standby. Playback on the
+selected Windows output or reported by the Mu-so restarts the period. Waking
+the display cancels it. VISOR waits for a known Windows output and a current
+playback report from the Mu-so. An open Windows playback stream can defer
+standby even during a silent passage. An analogue or optical input also defers
+standby because the playback report cannot confirm silence on those inputs.
+A black overlay alone leaves the speaker timer idle.
+If the name matches nothing, the log lists every output device Windows knows
+so you can copy the right one.
 
 ## Config and log
 
-Both live in `%APPDATA%\VISOR\`:
+Both live in `%APPDATA%\VISOR\` (or beside `visor.exe` in portable mode; see
+**Install, run, start with Windows, uninstall**):
 
 - `%APPDATA%\VISOR\config.toml` — written with defaults the first time VISOR
   runs. Edit it, then choose **Reload config** from the tray menu (or trigger
@@ -168,11 +364,14 @@ afterwards for `state` lines. If VISOR dimmed while you were sitting there,
 VISOR picks a mechanism per operation, not per monitor, because the three
 things it wants to do have different best answers (spec §6.1):
 
-| Log line | Dimming | Powering off (`Deep`) |
-|---|---|---|
-| `ddc=true brightness=true` | real backlight dimming over DDC/CI | DDC/CI power command |
-| `ddc=true brightness=false` | black overlay at partial opacity | DDC/CI power command |
-| `ddc=false` | black overlay at partial opacity | `SC_MONITORPOWER` broadcast |
+| Log line | Dimming |
+|---|---|
+| `ddc=true brightness=true` | real backlight dimming over DDC/CI |
+| `ddc=true brightness=false` | black overlay at partial opacity |
+| `ddc=false` | black overlay at partial opacity |
+
+Powering off (`Deep`) does not depend on DDC; see **How `Deep` powers the
+monitor off**.
 
 `brightness=false` on a DDC-capable monitor almost always means **Windows HDR
 is on** — Windows silently ignores DDC brightness writes while it is. VISOR
@@ -193,9 +392,9 @@ speaks DDC/CI, **Reload config** re-probes without restarting.
 
 `SC_MONITORPOWER` is a Windows-wide broadcast, so VISOR **refuses to use it
 automatically when more than one monitor is attached** — it would blank all of
-them. With several monitors and no DDC, `Deep` degrades to the same black
-overlay as `Away`. Set `strategy = "broadcast"` in `[display]` to override
-that if blanking everything is what you want.
+them. With several monitors, `Deep` degrades to the same black overlay as
+`Away`. Set `strategy = "broadcast"` in `[display]` to override that if
+blanking everything is what you want.
 
 ### The pointer on a black screen
 
@@ -270,7 +469,10 @@ VISOR reacts to two Windows broadcasts:
   sleep) — VISOR re-probes DDC and resets to `Active`.
 
 Both are handled the same way under the hood: they re-scan the display
-targets and reset the engine exactly as **Reload config** does. There is no
+targets and reset the engine exactly as **Reload config** does. The exception
+is a display change while VISOR is powering the monitor down or waking it, or
+within 15 seconds of either: that is VISOR's own doing, so the engine is not
+reset and the rescan waits until the power change has settled. There is no
 file watcher — reloading only ever happens from the tray menu, a display
 change, or a resume.
 
@@ -285,18 +487,26 @@ by default because they cannot run in CI:
 cargo test --test hardware -- --ignored --nocapture --test-threads=1
 ```
 
-This runs, in order: a face-detection test that needs a webcam with you in
-front of it; a DDC brightness save/round-trip test that needs a DDC/CI-capable
-monitor; and a DDC power off/on round-trip test.
+This runs a face-detection test that needs a webcam with you in front of it,
+and DDC brightness tests that need a DDC/CI-capable monitor.
+`--test-threads=1` keeps them from clobbering each other's monitor handles.
 
-**Warning:** the power round-trip test (`power_off_and_on_round_trips`)
-physically turns your monitor off via DDC/CI and then tries to turn it back
-on five seconds later. If your monitor doesn't reliably wake from a DDC power
-command, this test can leave the panel dark with no VISOR-side way to
-recover it — you would need to fix it at the monitor (power button / input
-select). Run it only when you can physically reach the monitor, and only on
-a monitor you don't mind testing this on. `--test-threads=1` keeps these
-tests from clobbering each other's monitor handles.
+The tests that **power the monitor off** skip themselves unless
+`VISOR_POWER_TESTS=1` is set, because they can leave a monitor dark. On the
+monitor VISOR was developed on, a DDC power-off needed the power button to
+undo. Run them one at a time, by name, at the desk, with VISOR closed:
+
+```
+$env:VISOR_POWER_TESTS = "1"
+cargo test --test hardware standby_woken_by_input -- --ignored --nocapture
+```
+
+| Test | What it does |
+|---|---|
+| `standby_woken_by_input` | Windows standby for 10 s, then the zero-distance mouse move. What VISOR does by default. |
+| `quiet_windows_standby` | Windows standby for 10 s, then the display-on broadcast. On the test monitor this started to wake and fell back asleep. |
+| `ddc_wake_diagnostic` | DDC power-off, then 30 s of DDC power-on attempts. Tells you whether `strategy = "ddc"` is safe on your monitor. |
+| `power_off_and_on_round_trips` | DDC power-off, one DDC power-on 5 s later. |
 
 There is also one ignored, eyes-on test in the library itself
 (`cargo test --lib overlay_is_visible_by_eye -- --ignored --nocapture`) that
@@ -306,7 +516,7 @@ confirm it.
 ## What VISOR does not do (yet)
 
 VISOR's action layer is a trait so future integrations (for example, Discord
-presence) can plug in without a rewrite, but nothing beyond display control
-and the tray icon is built in v1. There is no file watcher for the config —
+presence) can plug in without a rewrite, but nothing beyond display control,
+the tray icon, the greeting chime and Mu-so speaker standby is built in. There is no file watcher for the config —
 reload is manual (tray menu) or triggered by the display-change/resume
 broadcasts above.

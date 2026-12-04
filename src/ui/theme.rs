@@ -48,6 +48,16 @@ impl Theme {
         }
     }
 
+    /// The spelling `parse` reads back, so the settings page can write a theme
+    /// to `config.toml` without a second table of strings to keep in step.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+            Theme::Oled => "oled",
+        }
+    }
+
     pub fn is_dark(self) -> bool {
         matches!(self, Theme::Dark | Theme::Oled)
     }
@@ -179,6 +189,17 @@ const OLED: Palette = Palette {
     level_black: Rgb(0x00, 0x00, 0x00),
 };
 
+impl Palette {
+    /// The colours for anything drawn on the video plate. The plate is dark
+    /// in every theme, so a light theme's dark text would all but vanish on
+    /// it; there the dark theme's text and button colours stand in.
+    pub fn on_plate(&self) -> Palette {
+        let (r, g, b) = self.bg.to_f32();
+        let light = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5;
+        if light { DARK } else { *self }
+    }
+}
+
 pub fn palette(theme: Theme) -> Palette {
     match theme {
         Theme::Light => LIGHT,
@@ -206,6 +227,20 @@ pub fn dim_fill(p: &Palette, percent: u8) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_on_the_plate_is_light_in_every_theme() {
+        for theme in [Theme::Light, Theme::Dark, Theme::Oled] {
+            let on = palette(theme).on_plate();
+            let (r, g, b) = on.t1.to_f32();
+            let (pr, pg, pb) = palette(theme).plate.to_f32();
+            let lum = |r: f32, g: f32, b: f32| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            assert!(
+                lum(r, g, b) - lum(pr, pg, pb) > 0.6,
+                "{theme:?}: plate text must stand out from the dark plate"
+            );
+        }
+    }
 
     #[test]
     fn the_oled_ground_is_actually_off_not_merely_dark() {

@@ -38,10 +38,32 @@ features = [
     "Win32_System_Power",
     "Media_Capture",
     "Media_Capture_Frames",
+    "Media_Devices",
     "Media_FaceAnalysis",
     "Graphics_Imaging",
     "Storage_Streams",
     "Foundation_Collections",
+    # The greeting chime: WASAPI playback, endpoint names, and the Bluetooth
+    # audio driver's reconnect property. Features of the same crate -- no new
+    # dependency enters Cargo.lock.
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Security_Cryptography",
+    "Win32_Media_KernelStreaming",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Devices_FunctionDiscovery",
+    # The camera list on the settings page.
+    "Devices_Enumeration",
+    # Person detection runs on the inbox Windows ML (no new crate, no DLL).
+    "AI_MachineLearning",
+    "Win32_System_WinRT_ML",
+    # Running as an app: one instance at a time, and start with Windows.
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_System_Registry",
 ]
 
 [dev-dependencies]

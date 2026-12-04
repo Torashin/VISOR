@@ -117,6 +117,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_POWERBROADCAST if wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
             RESUMED.store(true, Ordering::Release);
         }
+        WM_POWERBROADCAST
+            if wparam.0 as u32
+                == windows::Win32::UI::WindowsAndMessaging::PBT_POWERSETTINGCHANGE =>
+        {
+            // SAFETY: for PBT_POWERSETTINGCHANGE, Windows passes a
+            // POWERBROADCAST_SETTING pointer valid for this message.
+            unsafe { super::power::on_power_setting(lparam) };
+        }
         _ => {}
     }
     // SAFETY: `hwnd`/`wparam`/`lparam` are handed to us unchanged by the
@@ -234,9 +242,14 @@ pub(crate) fn create_broadcast_window() -> Option<OverlayWindow> {
         )
     };
     match hwnd {
-        Ok(h) => Some(OverlayWindow {
-            handle: h.0 as isize,
-        }),
+        Ok(h) => {
+            // The display-state notifications that confirm a wake arrive here
+            // too, as WM_POWERBROADCAST.
+            super::power::register(h);
+            Some(OverlayWindow {
+                handle: h.0 as isize,
+            })
+        }
         Err(e) => {
             tracing::error!(
                 error = %e,

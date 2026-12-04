@@ -42,6 +42,15 @@ pub enum Effect {
     SetAwakeHold(bool),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum PresenceEvidence {
+    #[default]
+    Unverified,
+    Empty,
+    Acquiring,
+    Occupied,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Pause,
@@ -58,5 +67,11 @@ pub enum Command {
     /// The engine handles it alone, because what it changes is what the engine
     /// does with the camera, not what the machine believes about presence.
     SetPreview(bool),
+    /// Play the greeting jingle now, through the configured speaker, so the
+    /// user can check it works. Ignores `enabled` and the cooldown. Engine
+    /// only, like `SetPreview`.
+    TestChime,
+    /// Coalesced notification from the active camera reader.
+    CameraFrame,
     Quit,
 }

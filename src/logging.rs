@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 
-/// Logs to `%APPDATA%\VISOR\visor.log`, rotated daily.
+/// Logs to `visor.log` beside the config (`app::paths`), rotated daily.
 /// The returned guard must be kept alive for the process lifetime.
 pub fn init(level: &str) -> Result<WorkerGuard> {
     let dir: PathBuf = crate::config::Config::default_path()
