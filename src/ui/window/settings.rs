@@ -1,5 +1,5 @@
 //! The settings pages' model: every value the instrument face does not edit,
-//! each as one C6 Choice, a row of 2–4 segments over a small set of sensible
+//! most as a C6 Choice, a row of 2–4 segments over a small set of sensible
 //! values (design doc §4).
 //!
 //! Pure: no window. The pages, their layout and their hit-testing live in
@@ -58,12 +58,12 @@ impl Page {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Detector,
-    ConfirmWakes,
     CameraDevice,
     SampleInterval,
     AwaySample,
     FaceConfirm,
     WakeConfirm,
+    BriefWakeReturn,
     WakeProbation,
     Theme,
     LogLevel,
@@ -82,6 +82,7 @@ pub enum Field {
 pub enum Block {
     Section(&'static str),
     Row(Field),
+    SpeakerAddress,
 }
 
 use Block::{Row, Section};
@@ -90,7 +91,6 @@ use Field::*;
 pub const DETECTION: &[Block] = &[
     Section("D E T E C T I O N"),
     Row(Detector),
-    Row(ConfirmWakes),
     Row(CameraDevice),
     Section("L O G"),
     Row(LogLevel),
@@ -103,6 +103,7 @@ pub const TIMING: &[Block] = &[
     Row(FaceConfirm),
     Section("W A K I N G"),
     Row(WakeConfirm),
+    Row(BriefWakeReturn),
     Row(WakeProbation),
     Row(HoldAwake),
     Section("W I N D O W"),
@@ -119,7 +120,7 @@ pub const DISPLAY_SOUND: &[Block] = &[
     Row(ChimeVolume),
     Row(ConnectTimeout),
     Row(Cooldown),
-    Section("S P E A K E R   S T A N D B Y"),
+    Block::SpeakerAddress,
     Row(SpeakerQuietPeriod),
 ];
 
@@ -141,6 +142,7 @@ pub fn visible_blocks(page: Page, cfg: &Config) -> Vec<Block> {
         match b {
             Row(f) if f.applies(cfg) => out.push(*b),
             Row(_) => {}
+            Block::SpeakerAddress => out.push(*b),
             Section(_) => {
                 let any = all[i + 1..]
                     .iter()
@@ -238,13 +240,13 @@ impl Field {
     pub fn label(self) -> &'static str {
         match self {
             Detector => "Who counts as here",
-            ConfirmWakes => "Double-check a sighting before waking",
             CameraDevice => "Camera",
-            SampleInterval => "Check for you every",
-            AwaySample => "Once the screen is black, every",
-            FaceConfirm => "Sightings that count as present",
-            WakeConfirm => "Sightings that wake the screen",
-            WakeProbation => "A wake stays provisional for",
+            SampleInterval => "Baseline presence checks while lit or dim",
+            AwaySample => "Baseline presence checks while black or asleep",
+            FaceConfirm => "Consecutive sightings to count as present",
+            WakeConfirm => "Consecutive sightings to wake the screen",
+            BriefWakeReturn => "Go back to sleep after a brief sighting",
+            WakeProbation => "Time to confirm presence after waking",
             Theme => "Theme",
             LogLevel => "Log detail",
             Strategy => "How to switch the screen off",
@@ -268,13 +270,13 @@ impl Field {
                 "both" => "Faces decide; the person detector only logs.",
                 _ => "Only a face keeps the screen on.",
             },
-            ConfirmWakes => "Off: one sighting wakes it, and it dims as usual after.",
             CameraDevice => "Takes effect when VISOR restarts.",
-            SampleInterval => "How often the camera looks while the screen is lit.",
-            AwaySample => "How fast the screen comes back when you return.",
-            FaceConfirm => "Consecutive looks before VISOR trusts you are here.",
-            WakeConfirm => "Fewer brings it back sooner; more waits to be sure.",
-            WakeProbation => "An unconfirmed wake drops back after this.",
+            SampleInterval => "Motion can trigger an earlier presence check.",
+            AwaySample => "Motion can speed up checks. Empty scenes can double the wait.",
+            FaceConfirm => "Keeps the screen on and confirms presence after a wake.",
+            WakeConfirm => "Windows input wakes the screen immediately.",
+            BriefWakeReturn => "Off uses the normal dim and sleep timers after a camera wake.",
+            WakeProbation => "If unconfirmed, the screen returns to dim, black, or sleep.",
             Theme => "OLED is a true black ground \u{2014} it haloes on an LCD.",
             LogLevel => "Takes effect when VISOR restarts.",
             Strategy if cfg.display.strategy == "ddc" => {
@@ -311,7 +313,7 @@ impl Field {
         let secs_all = |l: &[f32]| l.iter().map(|&v| secs(v)).collect();
         match self {
             Detector => fixed(&["Face", "Person", "Both"]),
-            ConfirmWakes | HoldAwake | ChimeEnabled => fixed(&["Off", "On"]),
+            BriefWakeReturn | HoldAwake | ChimeEnabled => fixed(&["Off", "On"]),
             SampleInterval => secs_all(&SAMPLE_SECS),
             AwaySample => secs_all(&AWAY_SECS),
             FaceConfirm | WakeConfirm => CONFIRMS.iter().map(|c| c.to_string()).collect(),
@@ -345,7 +347,7 @@ impl Field {
         let find = |l: &[&str], v: &str| l.iter().position(|x| *x == v);
         match self {
             Detector => find(&DETECTORS, &p.detector),
-            ConfirmWakes => Some(p.confirm_wakes as usize),
+            BriefWakeReturn => Some(p.confirm_wakes as usize),
             HoldAwake => Some(cfg.display.hold_awake_while_present as usize),
             ChimeEnabled => Some(cfg.chime.enabled as usize),
             SampleInterval => index_secs(&SAMPLE_SECS, p.sample_interval),
@@ -394,7 +396,7 @@ impl Field {
             CameraDevice => device_name(self, ch, &cfg.camera.device),
             Targets => cfg.display.targets.join(", "),
             ChimeSpeaker => cfg.chime.speaker.clone(),
-            ConfirmWakes | HoldAwake | ChimeEnabled => String::new(),
+            BriefWakeReturn | HoldAwake | ChimeEnabled => String::new(),
         }
     }
 
@@ -424,10 +426,10 @@ impl Field {
         let p = &mut cfg.presence;
         match self {
             Detector => text(&DETECTORS, &mut p.detector),
-            ConfirmWakes if i < 2 => p.confirm_wakes = i == 1,
+            BriefWakeReturn if i < 2 => p.confirm_wakes = i == 1,
             HoldAwake if i < 2 => cfg.display.hold_awake_while_present = i == 1,
             ChimeEnabled if i < 2 => cfg.chime.enabled = i == 1,
-            ConfirmWakes | HoldAwake | ChimeEnabled => {}
+            BriefWakeReturn | HoldAwake | ChimeEnabled => {}
             SampleInterval => dur(&SAMPLE_SECS, &mut p.sample_interval),
             AwaySample => dur(&AWAY_SECS, &mut p.away_sample),
             FaceConfirm => {
@@ -509,17 +511,30 @@ impl SettingsState {
         }
         let mut next = self.draft.clone();
         field.choose(&mut next, &self.choices, i);
+        if let Err(error) = self.accept(next) {
+            self.error = Some(error);
+        }
+    }
+
+    pub(super) fn set_speaker_address(&mut self, input: &str) -> Result<(), String> {
+        let address = input.trim();
+        let mut next = self.draft.clone();
+        next.speaker_standby.mu_so_address = address.to_owned();
+        if !address.is_empty() && next.speaker_standby.effective().is_none() {
+            return Err("Enter a valid IPv4 address.".into());
+        }
+        self.accept(next)
+    }
+
+    fn accept(&mut self, next: Config) -> Result<(), String> {
         if next == self.draft {
-            return;
+            return Ok(());
         }
-        match next.validate() {
-            Ok(()) => {
-                self.draft = next;
-                self.dirty = true;
-                self.error = None;
-            }
-            Err(e) => self.error = Some(e.to_string()),
-        }
+        next.validate().map_err(|e| e.to_string())?;
+        self.draft = next;
+        self.dirty = true;
+        self.error = None;
+        Ok(())
     }
 }
 
@@ -540,6 +555,7 @@ pub fn apply_settings(cfg: &mut Config, draft: &Config) {
     cfg.display.hold_awake_while_present = draft.display.hold_awake_while_present;
     cfg.ui = draft.ui.clone();
     cfg.chime = draft.chime.clone();
+    cfg.speaker_standby.mu_so_address = draft.speaker_standby.mu_so_address.clone();
     cfg.speaker_standby.quiet_period = draft.speaker_standby.quiet_period;
     cfg.log = draft.log.clone();
 }

@@ -421,6 +421,9 @@ pub fn run(
                 apply_settings(&mut c, &draft);
                 next = Some(c);
             }
+            for edit in w.take_timing_edits() {
+                edit.apply(next.get_or_insert_with(|| cfg.clone()));
+            }
             if let Some(c) = next {
                 match c.save(&crate::config::Config::default_path()) {
                     Ok(()) => {

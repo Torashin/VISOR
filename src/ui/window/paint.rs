@@ -388,28 +388,18 @@ impl TuningWindow {
             }
             self.draw_rail(t, p, &b_hair, &b_strong, &b_t1, ed);
 
-            let column_width = (CONTENT_R - MARGIN) / 4.0;
-            for (column, (label, prefix, seconds)) in [
-                ("Camera opens", "", ed.idle_grace),
-                ("Dim", "+", ed.dim_after),
-                ("Black", "+", ed.away_after),
-                ("Power off", "+", ed.deep_after),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let left = MARGIN + column as f32 * column_width;
-                let right = left + column_width;
+            for field in timing_edit::TimingField::ALL {
+                let (left, top, right, bottom) = field.bounds();
                 text(
-                    label,
+                    field.label(),
                     &r.fonts.caption,
-                    rect(left, 507.0, right, 523.0),
+                    rect(left, 507.0, right, top),
                     &b_t2,
                 );
                 text(
-                    &format!("{prefix}{}", timing_text(seconds)),
+                    &format!("{}{}", field.prefix(), timing_text(field.seconds(ed))),
                     &r.fonts.body_strong,
-                    rect(left, 523.0, right, 542.0),
+                    rect(left, top, right, bottom),
                     &b_t1,
                 );
             }

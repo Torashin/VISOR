@@ -467,6 +467,76 @@ fn clicking_empty_space_grabs_nothing() {
 }
 
 #[test]
+fn double_clicking_a_time_shows_and_saves_whole_seconds() {
+    use crate::config::Config;
+    use std::time::Duration;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_CHILD, GetWindow, GetWindowTextW, SendMessageW, SetWindowTextW, WM_KEYDOWN,
+        WM_LBUTTONDBLCLK,
+    };
+
+    let w = TuningWindow::create(Theme::Dark).expect("window");
+    let mut cfg = Config::default();
+    cfg.presence.away_after = Duration::new(24 * 60, 328_857_422);
+    cfg.presence.deep_after = Duration::from_secs(30 * 60);
+    w.set_config(&cfg);
+    unsafe {
+        SendMessageW(
+            w.hwnd,
+            WM_LBUTTONDBLCLK,
+            WPARAM(0),
+            LPARAM(225 | (530 << 16)),
+        );
+        let edit = GetWindow(w.hwnd, GW_CHILD).expect("inline time editor");
+        let mut text = [0; 64];
+        let len = GetWindowTextW(edit, &mut text) as usize;
+        assert_eq!(String::from_utf16_lossy(&text[..len]), "24m");
+        assert!(w.take_timing_edits().is_empty());
+        SetWindowTextW(edit, PCWSTR(wide("2m31s 600ms").as_ptr())).unwrap();
+        SendMessageW(edit, WM_KEYDOWN, WPARAM(13), LPARAM(0));
+        assert!(GetWindow(w.hwnd, GW_CHILD).is_err(), "the editor closed");
+    }
+    let edits = w.take_timing_edits();
+    assert_eq!(edits.len(), 1);
+    edits[0].apply(&mut cfg);
+    assert_eq!(cfg.presence.away_after, Duration::from_secs(152));
+    assert_eq!(cfg.presence.dim_after, Config::default().presence.dim_after);
+    assert!(w.take_timing_edits().is_empty());
+}
+
+#[test]
+fn invalid_time_stays_open_and_escape_discards_the_edit() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_CHILD, GetWindow, SendMessageW, SetWindowTextW, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    };
+
+    let w = TuningWindow::create(Theme::Dark).expect("window");
+    unsafe {
+        SendMessageW(
+            w.hwnd,
+            WM_LBUTTONDBLCLK,
+            WPARAM(0),
+            LPARAM(130 | (530 << 16)),
+        );
+        let edit = GetWindow(w.hwnd, GW_CHILD).expect("inline time editor");
+        for (input, error) in [
+            ("later", "Use a time like 2m30s."),
+            ("2m30s", "Use Dim < Black < Power off."),
+        ] {
+            SetWindowTextW(edit, PCWSTR(wide(input).as_ptr())).unwrap();
+            SendMessageW(edit, WM_KEYDOWN, WPARAM(13), LPARAM(0));
+            assert_eq!(GetWindow(w.hwnd, GW_CHILD).unwrap(), edit);
+            assert_eq!(w.settings.borrow().error.as_deref(), Some(error));
+            assert!(w.take_timing_edits().is_empty());
+        }
+        SendMessageW(edit, WM_KEYDOWN, WPARAM(27), LPARAM(0));
+        assert!(GetWindow(w.hwnd, GW_CHILD).is_err());
+    }
+    assert!(w.settings.borrow().error.is_none());
+    assert!(w.take_timing_edits().is_empty());
+}
+
+#[test]
 fn timing_readouts_show_units_and_values_beyond_the_rail() {
     assert_eq!(timing_text(21.203), "21.2 s");
     assert_eq!(timing_text(45.0), "45 s");

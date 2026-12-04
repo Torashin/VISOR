@@ -23,7 +23,7 @@ pub(crate) fn every_field() -> Vec<Field> {
         .flat_map(|p| blocks(*p))
         .filter_map(|b| match b {
             Block::Row(f) => Some(*f),
-            Block::Section(_) => None,
+            _ => None,
         })
         .collect()
 }
@@ -82,14 +82,11 @@ fn speaker_standby_shows_only_once_a_mu_so_is_configured() {
     let mut cfg = Config::default();
     apply_settings(&mut cfg, &c);
     assert_eq!(cfg.speaker_standby.quiet_period, Duration::from_secs(120));
-    assert!(
-        cfg.speaker_standby.mu_so_address.is_empty(),
-        "only the period is the page's"
-    );
+    assert_eq!(cfg.speaker_standby.mu_so_address, "192.168.1.42");
 }
 
 #[test]
-fn every_setting_has_one_row_and_nothing_else_does() {
+fn every_choice_setting_has_one_row() {
     let fields = every_field();
     // The person detector's three rules are live rails on the instrument.
     assert_eq!(fields.len(), 19);

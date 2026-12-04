@@ -111,11 +111,11 @@ is not an option:
 
 | Page | Sections and rows |
 |---|---|
-| Detection | `DETECTION`: `detector`, `confirm_wakes`, `camera.device` · `LOG`: `log.level` |
-| Timing | `WATCHING`: `sample_interval`, `away_sample`, `face_confirm` · `WAKING`: `wake_confirm`, `wake_probation`, `hold_awake_while_present` · `WINDOW`: `theme` |
-| Display and sound | `DISPLAY`: `strategy`, `targets` · `GREETING CHIME`: `enabled`, `speaker`, `volume`, `connect_timeout`, `cooldown` · `SPEAKER STANDBY`: `speaker_standby.quiet_period` (only once a Mu-so address is set) |
+| Detection | `DETECTION`: `detector`, `camera.device` · `LOG`: `log.level` |
+| Timing | `WATCHING`: `sample_interval`, `away_sample`, `face_confirm` · `WAKING`: `wake_confirm`, `confirm_wakes`, `wake_probation`, `hold_awake_while_present` · `WINDOW`: `theme` |
+| Display and sound | `DISPLAY`: `strategy`, `targets` · `GREETING CHIME`: `enabled`, `speaker`, `volume`, `connect_timeout`, `cooldown` · **Speaker IP address** and `speaker_standby.quiet_period` (once an address is set) |
 
-The grouping follows what fits: with the chime on and a Mu-so configured,
+The grouping follows what fits: with the chime on and a speaker address set,
 the last page is full, so `hold_awake_while_present` sits under `WAKING`
 (where the first version of this page had it) and log detail on the first
 page. A layout test holds every combination to the footer.

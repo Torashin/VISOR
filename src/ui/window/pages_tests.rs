@@ -4,7 +4,7 @@
 use super::settings::tests::{choices, every_field, every_mode};
 use super::settings::{Block, Field, Page, visible_blocks};
 use super::settings_draw::{
-    FOOT_LEFT, FOOT_RIGHT, FOOTER_HAIRLINE, ROW_H, layout, segment_at, segment_rect,
+    FOOT_LEFT, FOOT_RIGHT, FOOTER_HAIRLINE, block_height, layout, segment_at, segment_rect,
 };
 use super::*;
 use crate::config::Config;
@@ -26,11 +26,7 @@ fn every_settings_page_fits_above_the_footer_in_every_mode() {
             let mut lowest = 0.0;
             for (b, top) in layout(page, &cfg) {
                 assert!(top >= lowest, "{page:?} {b:?} overlaps the block above");
-                lowest = top
-                    + match b {
-                        Block::Row(_) => ROW_H,
-                        Block::Section(_) => 16.0,
-                    };
+                lowest = top + block_height(b);
             }
             assert!(
                 lowest <= FOOTER_HAIRLINE,
@@ -45,7 +41,7 @@ fn every_settings_page_fits_above_the_footer_in_every_mode() {
 }
 
 #[test]
-fn every_setting_shows_on_some_page_when_it_applies() {
+fn every_choice_setting_shows_on_some_page_when_it_applies() {
     let mut cfg = Config::default();
     cfg.presence.detector = "both".to_string();
     cfg.chime.enabled = true;
@@ -55,7 +51,7 @@ fn every_setting_shows_on_some_page_when_it_applies() {
         .flat_map(|p| visible_blocks(*p, &cfg))
         .filter_map(|b| match b {
             Block::Row(f) => Some(f),
-            Block::Section(_) => None,
+            _ => None,
         })
         .collect();
     assert_eq!(shown.len(), every_field().len());
@@ -159,6 +155,79 @@ fn a_click_on_the_window_reaches_the_config_to_save() {
     assert!(saved.chime.enabled);
     assert_eq!(saved.presence.deep_after, Duration::from_secs(1180));
     assert!(w.take_settings().is_none(), "drained once");
+}
+
+#[test]
+fn brief_wake_switch_in_timing_saves_independently_of_the_sighting_count() {
+    let w = window(Theme::Dark);
+    let mut cfg = Config::default();
+    cfg.presence.wake_confirm = 3;
+    cfg.presence.wake_probation = Duration::from_secs(20);
+    w.set_config(&cfg);
+    let switch = Block::Row(Field::BriefWakeReturn);
+    let wait = Block::Row(Field::WakeProbation);
+    assert!(!visible_blocks(Page::Detection, &cfg).contains(&switch));
+    w.settings.borrow_mut().page = Page::Timing;
+
+    click(&w, Field::BriefWakeReturn, 0);
+    apply_settings(&mut cfg, &w.take_settings().expect("switch off queued"));
+    let shown = visible_blocks(Page::Timing, &cfg);
+    assert!(shown.contains(&switch));
+    assert!(shown.contains(&Block::Row(Field::WakeConfirm)));
+    assert!(!shown.contains(&wait));
+    assert!(!cfg.presence.confirm_wakes);
+    assert_eq!(cfg.presence.wake_confirm, 3);
+
+    click(&w, Field::BriefWakeReturn, 1);
+    apply_settings(&mut cfg, &w.take_settings().expect("switch on queued"));
+    assert!(cfg.presence.confirm_wakes);
+    assert!(visible_blocks(Page::Timing, &cfg).contains(&wait));
+    assert_eq!(cfg.presence.wake_confirm, 3);
+    assert_eq!(cfg.presence.wake_probation, Duration::from_secs(20));
+}
+
+#[test]
+fn editing_the_speaker_address_saves_ipv4_and_blank_disables_standby() {
+    use super::settings_draw::speaker_address_rect;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_CHILD, GetWindow, SendMessageW, SetWindowTextW, WM_KEYDOWN,
+    };
+
+    let w = window(Theme::Dark);
+    let mut cfg = Config::default();
+    cfg.speaker_standby.windows_output = "Desk speaker".into();
+    w.set_config(&cfg);
+    w.settings.borrow_mut().page = Page::DisplaySound;
+    let open = || {
+        let (_, top) = layout(Page::DisplaySound, &w.settings.borrow().draft)
+            .into_iter()
+            .find(|(block, _)| *block == Block::SpeakerAddress)
+            .expect("address field visible");
+        let (x, y) = centre(speaker_address_rect(top));
+        w.on_click(x, y);
+        unsafe { GetWindow(w.hwnd, GW_CHILD) }.expect("inline address editor")
+    };
+    let enter = |edit, address: &str| unsafe {
+        SetWindowTextW(edit, PCWSTR(wide(address).as_ptr())).unwrap();
+        SendMessageW(edit, WM_KEYDOWN, WPARAM(13), LPARAM(0));
+    };
+
+    let edit = open();
+    enter(edit, "192.168.1.999");
+    assert!(w.take_settings().is_none());
+    assert!(w.settings.borrow().error.is_some());
+    enter(edit, " 192.168.1.42 ");
+    apply_settings(&mut cfg, &w.take_settings().unwrap());
+    assert_eq!(cfg.speaker_standby.mu_so_address, "192.168.1.42");
+    assert!(Field::SpeakerQuietPeriod.applies(&cfg));
+    assert_eq!(cfg.speaker_standby.windows_output, "Desk speaker");
+    assert!(w.settings.borrow().error.is_none());
+
+    w.set_config(&cfg);
+    enter(open(), "");
+    apply_settings(&mut cfg, &w.take_settings().unwrap());
+    assert!(cfg.speaker_standby.mu_so_address.is_empty());
+    assert!(!Field::SpeakerQuietPeriod.applies(&cfg));
 }
 
 #[test]

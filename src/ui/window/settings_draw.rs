@@ -11,6 +11,7 @@
 
 use super::draw_kit::{centred, ghost, outline, text_at};
 use super::settings::{Block, Choices, Field, Page, SettingsState, visible_blocks};
+use super::text_edit::EditTarget;
 use super::*;
 use crate::config::Config;
 
@@ -19,6 +20,7 @@ const TOP: f32 = 52.0;
 pub(super) const FOOTER_HAIRLINE: f32 = 654.0;
 const SECTION_H: f32 = 16.0;
 const SECTION_GAP: f32 = 6.0;
+const SPEAKER_ADDRESS_H: f32 = 28.0;
 const BEFORE_SECTION: f32 = 14.0;
 pub(super) const ROW_H: f32 = 58.0;
 const ROW_GAP: f32 = 6.0;
@@ -38,18 +40,37 @@ pub(super) fn layout(page: Page, cfg: &Config) -> Vec<(Block, f32)> {
     visible_blocks(page, cfg)
         .into_iter()
         .map(|b| {
-            if matches!(b, Block::Section(_)) && !first {
+            if !matches!(b, Block::Row(_)) && !first {
                 y += BEFORE_SECTION - ROW_GAP;
             }
             first = false;
             let top = y;
-            y += match b {
-                Block::Section(_) => SECTION_H + SECTION_GAP,
-                Block::Row(_) => ROW_H + ROW_GAP,
+            let gap = if matches!(b, Block::Row(_)) {
+                ROW_GAP
+            } else {
+                SECTION_GAP
             };
+            y += block_height(b) + gap;
             (b, top)
         })
         .collect()
+}
+
+pub(super) fn block_height(block: Block) -> f32 {
+    match block {
+        Block::Section(_) => SECTION_H,
+        Block::Row(_) => ROW_H,
+        Block::SpeakerAddress => SPEAKER_ADDRESS_H,
+    }
+}
+
+pub(super) fn speaker_address_rect(top: f32) -> (f32, f32, f32, f32) {
+    (
+        CONTENT_R - 168.0,
+        top + 1.0,
+        CONTENT_R,
+        top + SPEAKER_ADDRESS_H - 1.0,
+    )
 }
 
 /// Where segment `i` of `n` is drawn in a row whose top is `y`. Segments
@@ -137,6 +158,18 @@ impl TuningWindow {
             self.go(page.back());
             return true;
         }
+        let address = {
+            let s = self.settings.borrow();
+            layout(page, &s.draft).into_iter().find_map(|(block, top)| {
+                let bounds = speaker_address_rect(top);
+                (block == Block::SpeakerAddress && hit(bounds, x, y))
+                    .then(|| (bounds, s.draft.speaker_standby.mu_so_address.clone()))
+            })
+        };
+        if let Some((bounds, address)) = address {
+            self.open_text_editor(EditTarget::SpeakerAddress, bounds, address.trim());
+            return true;
+        }
         let at = segment_at(&self.settings.borrow(), x, y);
         if let Some((field, i)) = at {
             self.settings.borrow_mut().choose(field, i);
@@ -174,7 +207,7 @@ impl TuningWindow {
             if let Some(label) = right {
                 ghost(r, label, FOOT_RIGHT, p.t1);
             }
-            if page == Page::Instrument {
+            if page == Page::Instrument && s.error.is_none() {
                 return;
             }
             // One line sits level with the buttons; a refusal may need two.
@@ -227,9 +260,44 @@ impl TuningWindow {
                         p.t3,
                     ),
                     Block::Row(f) => draw_row(r, p, f, top, &s.draft, &s.choices),
+                    Block::SpeakerAddress => draw_speaker_address(r, p, top, &s.draft),
                 }
             }
         }
+    }
+}
+
+unsafe fn draw_speaker_address(r: &Renderer, p: &Palette, top: f32, cfg: &Config) {
+    let bounds = speaker_address_rect(top);
+    let address = cfg.speaker_standby.mu_so_address.trim();
+    let label = if address.is_empty() {
+        "Set IP address"
+    } else {
+        address
+    };
+    // The field sits beside its label so all sound controls fit above the footer.
+    unsafe {
+        text_at(
+            r,
+            "Speaker IP address",
+            &r.fonts.body,
+            rect(MARGIN, top - 1.0, bounds.0 - 6.0, top + 16.0),
+            p.t1,
+        );
+        text_at(
+            r,
+            "Tries standby if supported. Clear to disable.",
+            &r.fonts.micro,
+            rect(
+                MARGIN,
+                top + 18.0,
+                bounds.0 - 6.0,
+                top + SPEAKER_ADDRESS_H + 1.0,
+            ),
+            p.t3,
+        );
+        outline(r, bounds, p.hair, Some(p.well));
+        centred(r, label, &r.fonts.body, bounds, p.t1);
     }
 }
 

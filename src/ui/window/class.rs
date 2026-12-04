@@ -3,6 +3,7 @@
 //! code is unchanged.
 
 use super::*;
+use windows::Win32::UI::WindowsAndMessaging::{CS_DBLCLKS, WM_LBUTTONDBLCLK};
 
 pub(super) fn register_class() {
     use std::sync::OnceLock;
@@ -11,6 +12,7 @@ pub(super) fn register_class() {
         let name = wide(CLASS_NAME);
         // SAFETY: `name` outlives the call; the cursor is a system resource.
         let wc = WNDCLASSW {
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             lpszClassName: PCWSTR(name.as_ptr()),
             hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
@@ -89,11 +91,14 @@ pub(super) unsafe extern "system" fn wndproc(
                 }
                 LRESULT(0)
             }
-            WM_LBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 if let Some(this) = this {
                     let x = (l.0 & 0xFFFF) as i16 as f32;
                     let y = ((l.0 >> 16) & 0xFFFF) as i16 as f32;
-                    this.on_click(x, y);
+                    if msg != WM_LBUTTONDBLCLK || !this.edit_timing_at(x, y) {
+                        this.cancel_text_editor();
+                        this.on_click(x, y);
+                    }
                 }
                 LRESULT(0)
             }

@@ -19,9 +19,8 @@ This version of VISOR has the following features:
   desk but your face is out of view, for example while you stand.
 - **Choice of detector.** Faces only, people only, or both (faces decide and
   the person detector only logs, so you can compare them).
-- **"A sighting is a sighting".** An option to treat any camera wake as real:
-  no trial period and no snap back to black. If nobody is there, the screen
-  dims again from the top of the ladder.
+- **Brief camera wakes.** VISOR can return the screen to its previous state
+  if a sighting wakes it and nobody stays. Set this on or off under Timing.
 - **Live tuning on the preview.** Labelled boxes around each person, live
   readouts, and controls for each detection rule that save as you let go.
 - **Camera recovery.** A dropped camera stream is restarted at once, a slow
@@ -34,14 +33,13 @@ This version of VISOR has the following features:
 - **Motion-triggered checks.** Movement in the camera picture triggers a
   presence check at once, so VISOR reacts sooner when you arrive and checks
   less often while nothing moves.
-- **Mu-so speaker standby.** A first-generation Naim Mu-so on the network is
-  put into standby after the monitor has slept and nothing has played for a
-  set time.
+- **Speaker standby.** VISOR can try to put a compatible network speaker in
+  standby after the monitor has slept and nothing has played for a set time.
 - **A softer greeting chime.** Two short notes that fade out cleanly and are
   not cut off on Bluetooth speakers.
 - **Settings in the window.** Almost every option can be set in the tuning
-  window (the Mu-so's network address is set in the config file). The window
-  reacts to clicks and drags at once and shows a 10 fps preview.
+  window, including the speaker's IP address. The window reacts to clicks
+  and drags at once and shows a 10 fps preview.
 - **Start with Windows.** A tick in the tray menu, which Windows' Startup
   settings also list.
 - **One copy at a time.** Starting VISOR again opens the running copy's
@@ -113,6 +111,10 @@ below) holds the exe, this README and the licences.
 is correct. Only one VISOR runs per Windows session: starting it again opens
 the running copy's tuning window instead. Click the tray icon to open the
 tuning window too; right-click it for the menu.
+
+Double-click a time below the timeline to type a value. Use `2m30s`, or enter
+`150` for 150 seconds. The editor rounds to the nearest second. Press Enter
+to save or Esc to cancel.
 
 **Start with Windows.** Tick **Start with Windows** in the tray menu. VISOR
 adds a `VISOR` value under
@@ -194,7 +196,7 @@ anything counts.
 
 VISOR analyses camera frames in-process and discards them. Its only network
 traffic is playback status and standby commands for an explicitly configured
-Mu-so on the local network. Audio samples and camera frames stay on the PC.
+speaker on the local network. Audio samples and camera frames stay on the PC.
 
 The camera also stays shut while you are using the machine: it opens only
 after `idle_grace` seconds without keyboard or mouse, and closes the moment
@@ -233,8 +235,15 @@ the desk:
 [presence]
 detector = "person"          # "face" (default), "person", or "both" (faces decide, the person detector only logs)
 person_min_area = 0.2        # share of the picture a person must fill to count as at the desk
-confirm_wakes = true         # false: any sighting counts at once, no probation
+confirm_wakes = true         # return to the previous display state if a camera wake goes unconfirmed
 ```
+
+In **Settings → Timing**, the baseline intervals set how often VISOR checks
+for presence. Motion can trigger an earlier check. Under **Waking**, set how
+many consecutive sightings it takes to wake the screen. Turn **Go back to
+sleep after a brief sighting** on to return to dim, black, or sleep when the
+confirmation time expires without enough sightings to count as present. With
+the switch off, the usual dim and sleep timers apply after a camera wake.
 
 Earlier versions of this fork had a motion "arrival detector" (`body_wake`,
 `body_min_area`, `body_probation`). It was removed: lighting changes, such as
@@ -268,25 +277,29 @@ range just logs a warning; the screen is never held up waiting for it.
 
 Choose **Test chime** from the tray menu to hear it on the configured speaker.
 
-### Mu-so speaker standby
+### Speaker standby
 
-To enable automatic network standby for a first-generation Naim Mu-so, add
-the speaker's IPv4 address to `%APPDATA%\VISOR\config.toml`.
+Open **Settings** and click **More** until you reach **Display and sound**. Click
+**Set IP address**, enter the speaker's IPv4 address, and press Enter. The
+**Speaker standby after** setting then appears. To turn off standby, clear
+the address and press Enter.
+
+VISOR tries standby only when it recognises a supported speaker. The current
+support check is for the first-generation Naim Mu-so.
+
+In `%APPDATA%\VISOR\config.toml`, the address still uses the `mu_so_address` key.
 
 ```toml
 [speaker_standby]
-mu_so_address = "192.168.1.42"  # replace with your Mu-so's address
-windows_output = "Mu-so"       # part of its name in Settings > System > Sound
+mu_so_address = "192.168.1.42"  # replace with your speaker's address
+windows_output = "Desk Speaker" # part of its name in Settings > System > Sound
 quiet_period = "5m"
 ```
 
-After loading the config, change the delay under **System → Audio → Speaker
-standby after**. Clear `mu_so_address` to turn off automatic speaker standby.
-
 The quiet period starts when the monitor enters standby. Playback on the
-selected Windows output or reported by the Mu-so restarts the period. Waking
+selected Windows output or reported by the speaker restarts the period. Waking
 the display cancels it. VISOR waits for a known Windows output and a current
-playback report from the Mu-so. An open Windows playback stream can defer
+playback report from the speaker. An open Windows playback stream can defer
 standby even during a silent passage. An analogue or optical input also defers
 standby because the playback report cannot confirm silence on those inputs.
 A black overlay alone leaves the speaker timer idle.
@@ -517,6 +530,6 @@ confirm it.
 
 VISOR's action layer is a trait so future integrations (for example, Discord
 presence) can plug in without a rewrite, but nothing beyond display control,
-the tray icon, the greeting chime and Mu-so speaker standby is built in. There is no file watcher for the config —
+the tray icon, the greeting chime and speaker standby is built in. There is no file watcher for the config —
 reload is manual (tray menu) or triggered by the display-change/resume
 broadcasts above.

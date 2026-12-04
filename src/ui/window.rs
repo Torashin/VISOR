@@ -130,7 +130,7 @@ fn timing_text(seconds: f32) -> String {
 
     let total = seconds.round() as u64;
     if total >= 3600 {
-        let minutes = (total + 30) / 60;
+        let minutes = total.saturating_add(30) / 60;
         return match (minutes / 60, minutes % 60) {
             (h, 0) => format!("{h} h"),
             (h, m) => format!("{h} h {m} min"),
@@ -303,6 +303,8 @@ pub struct TuningWindow {
     /// until it is saved.
     edits: Cell<Editable>,
     grab: Cell<Option<Grab>>,
+    text_editor: Cell<Option<text_edit::TextEditor>>,
+    timing_edits: RefCell<Vec<timing_edit::TimingEdit>>,
     /// Set on drag release; the pump drains it and writes config.toml.
     dirty: Cell<bool>,
     /// A click on Pause or Resume, drained by the pump like the preview's.
@@ -358,6 +360,8 @@ impl TuningWindow {
             shown: Cell::new(None),
             edits: Cell::new(WindowStatus::default().edits()),
             grab: Cell::new(None),
+            text_editor: Cell::new(None),
+            timing_edits: RefCell::new(Vec::new()),
             dirty: Cell::new(false),
             pending_pause: Cell::new(None),
             pending_preview: Cell::new(None),
@@ -372,7 +376,11 @@ impl TuningWindow {
         // client area smaller by the caption and borders -- roughly 32px of
         // the bottom, which is the whole footer -- and silently squeezes the
         // layout. Ask Windows how big the frame needs to be instead.
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let style = WS_OVERLAPPED
+            | WS_CAPTION
+            | WS_SYSMENU
+            | WS_MINIMIZEBOX
+            | windows::Win32::UI::WindowsAndMessaging::WS_CLIPCHILDREN;
         let mut outer = RECT {
             left: 0,
             top: 0,
@@ -578,6 +586,7 @@ impl TuningWindow {
     }
 
     pub fn hide(&self) {
+        self.cancel_text_editor();
         // Never leave the camera held open behind an invisible window. The
         // request goes through the pump like any other, so the engine and the
         // LED agree with what the user can see.
@@ -684,7 +693,9 @@ mod preview_draw;
 mod settings;
 mod settings_draw;
 mod status;
+mod text_edit;
 mod text_log;
+mod timing_edit;
 
 use class::*;
 use copy::*;
