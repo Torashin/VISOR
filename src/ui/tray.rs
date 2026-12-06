@@ -1,9 +1,11 @@
-use crate::actions::Resolver;
 use crate::actions::overlay;
+use crate::actions::{DisplayRequest, Resolver};
+use crate::app::wake_images::WakeImages;
 use crate::core::engine::{CheckSlot, ProgressSlot, SettlingFlag};
 use crate::core::types::{Command, DisplayLevel, State};
 use crate::error::{Result, VisorError};
 use crate::sense::camera::CaptureStatus;
+use crate::sense::idle::wake_input::{self, WakeCause};
 use crate::ui::theme::Theme;
 use crate::ui::window::{TuningWindow, WindowStatus, apply_edits, apply_settings, status_of};
 use std::sync::Arc;
@@ -71,7 +73,10 @@ pub enum Drain {
 /// nothing left to ever change it -- now a fully opaque, hit-testing window,
 /// so the mouse would be dead too. Draining first and reporting after means
 /// the engine's parting `Full` is applied before we act on its absence.
-pub fn drain_levels(levels: &Receiver<DisplayLevel>, mut apply: impl FnMut(DisplayLevel)) -> Drain {
+pub fn drain_levels(
+    levels: &Receiver<DisplayRequest>,
+    mut apply: impl FnMut(DisplayRequest),
+) -> Drain {
     loop {
         match levels.try_recv() {
             Ok(level) => apply(level),
@@ -123,6 +128,8 @@ pub struct TrayStatus {
     pub progress: ProgressSlot,
     pub display_settling: SettlingFlag,
     pub display_asleep: Arc<std::sync::atomic::AtomicBool>,
+    pub wake_images: Option<WakeImages>,
+    pub log: crate::logging::LogControl,
     /// This VISOR's single-instance marker. A second launch signals it to
     /// ask for the tuning window.
     pub instance: Option<crate::app::instance::Instance>,
@@ -136,7 +143,7 @@ pub struct TrayStatus {
 pub fn run(
     tx: Sender<Command>,
     status: TrayStatus,
-    levels: Receiver<DisplayLevel>,
+    levels: Receiver<DisplayRequest>,
     resolver: &mut Resolver,
     check: CheckSlot,
     theme: Theme,
@@ -207,6 +214,7 @@ pub fn run(
     // reads, so the line on screen is the line being enforced. Re-read on
     // reload alongside the theme.
     let mut cfg = crate::config::Config::load_or_default(&crate::config::Config::default_path());
+    status.log.set_level(&cfg.log.level);
 
     let show_tuning = || {
         if let Some(w) = tuning_window.as_ref() {
@@ -275,6 +283,7 @@ pub fn run(
                     cfg = crate::config::Config::load_or_default(
                         &crate::config::Config::default_path(),
                     );
+                    status.log.set_level(&cfg.log.level);
                     if let Some(w) = tuning_window.as_ref() {
                         w.set_theme(Theme::parse(&cfg.ui.theme));
                     }
@@ -319,20 +328,43 @@ pub fn run(
             }
         }
 
-        resolver.tick(std::time::Instant::now());
-        status.display_settling.store(
-            resolver.in_power_change(std::time::Instant::now()),
-            Ordering::Relaxed,
-        );
-
         // Apply whatever the engine asked for since the last iteration.
         // DDC VCP calls block for tens to hundreds of ms, so this is the one
         // place the pump can stall; at a 250ms poll the only visible cost is
         // tooltip latency.
-        if drain_levels(&levels, |level| resolver.apply(level)) == Drain::EngineGone {
+        let drain = drain_levels(&levels, |request| match request {
+            DisplayRequest::Level(level) => {
+                match level {
+                    DisplayLevel::Black | DisplayLevel::Off => wake_input::sleep(),
+                    DisplayLevel::Full => wake_input::cancel_blank(),
+                    DisplayLevel::Dim(_) => {}
+                }
+                resolver.apply(level);
+            }
+            DisplayRequest::InputWake => {
+                wake_input::wake(WakeCause::Input);
+                resolver.apply(DisplayLevel::Full);
+            }
+            DisplayRequest::CameraWake(frame) => {
+                wake_input::wake(WakeCause::Camera);
+                resolver.camera_wake();
+                if crate::logging::high(&cfg.log.level)
+                    && let (Some(images), Some(frame)) = (&status.wake_images, frame)
+                {
+                    images.record(frame);
+                }
+            }
+        });
+        if drain == Drain::EngineGone {
             tracing::error!("engine thread is gone; restoring the display and exiting");
             return Ok(());
         }
+        let now = std::time::Instant::now();
+        wake_input::flush(now);
+        resolver.tick(now);
+        status
+            .display_settling
+            .store(resolver.in_power_change(now), Ordering::Relaxed);
         status
             .display_asleep
             .store(resolver.display_asleep(), Ordering::Release);
@@ -432,6 +464,9 @@ pub fn run(
                         // engine reload cannot reach it.
                         let display_changed = c.display.strategy != cfg.display.strategy
                             || c.display.targets != cfg.display.targets;
+                        if c.log.level != cfg.log.level {
+                            status.log.set_level(&c.log.level);
+                        }
                         cfg = c;
                         w.set_save_error(None);
                         w.set_theme(Theme::parse(&cfg.ui.theme));
@@ -508,7 +543,7 @@ fn set_autostart(run: &crate::app::autostart::RunValue, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::types::State;
+    use crate::core::types::{DisplayLevel, State};
 
     #[test]
     fn draining_levels_reports_a_dead_engine_without_losing_its_last_restore() {
@@ -517,18 +552,18 @@ mod tests {
         // away the one message that puts the screen back -- turning the
         // engine's death into exactly the dark screen it tried to prevent.
         let (tx, rx) = std::sync::mpsc::channel();
-        tx.send(DisplayLevel::Black).unwrap();
+        tx.send(DisplayRequest::Level(DisplayLevel::Black)).unwrap();
         let mut seen = Vec::new();
         assert_eq!(drain_levels(&rx, |l| seen.push(l)), Drain::Idle);
-        assert_eq!(seen, vec![DisplayLevel::Black]);
+        assert_eq!(seen, vec![DisplayRequest::Level(DisplayLevel::Black)]);
 
         seen.clear();
-        tx.send(DisplayLevel::Full).unwrap();
+        tx.send(DisplayRequest::Level(DisplayLevel::Full)).unwrap();
         drop(tx);
         assert_eq!(drain_levels(&rx, |l| seen.push(l)), Drain::EngineGone);
         assert_eq!(
             seen,
-            vec![DisplayLevel::Full],
+            vec![DisplayRequest::Level(DisplayLevel::Full)],
             "the engine's parting restore must be applied before we act on its death"
         );
     }

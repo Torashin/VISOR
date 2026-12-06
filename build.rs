@@ -16,6 +16,7 @@ fn main() {
         return;
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    build_wake_jxl(&out);
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     // windres wants forward slashes, or doubled backslashes, in strings.
@@ -36,6 +37,39 @@ fn main() {
         Ok(s) => println!("cargo:warning=windres failed ({s}); visor.exe will have no icon"),
         Err(e) => println!("cargo:warning=windres not found ({e}); visor.exe will have no icon"),
     }
+}
+
+fn build_wake_jxl(out: &std::path::Path) {
+    println!("cargo:rerun-if-changed=src/app/wake_jxl.cc");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        let runtime = cc::Build::new()
+            .cpp(true)
+            .get_compiler()
+            .to_command()
+            .arg("-print-file-name=libstdc++.a")
+            .output()
+            .expect("could not locate the static C++ runtime");
+        assert!(
+            runtime.status.success(),
+            "could not locate the static C++ runtime"
+        );
+        let runtime = String::from_utf8(runtime.stdout).expect("invalid C++ runtime path");
+        // Prefer the archive so visor.exe can still run without WinLibs on PATH.
+        std::fs::copy(runtime.trim(), out.join("libstdc++.a"))
+            .expect("could not copy the static C++ runtime for linking");
+    }
+    // The shim calls libjxl, so its archive must precede libjxl on the link line.
+    println!("cargo:rustc-link-lib=static=visor_wake_jxl");
+    jpegxl_src::build();
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .define("JXL_STATIC_DEFINE", None)
+        .include(out.join("include"))
+        .file("src/app/wake_jxl.cc")
+        .cargo_metadata(false)
+        .compile("visor_wake_jxl");
 }
 
 /// Icon 1 is the one Explorer shows. FileDescription is what Task Manager

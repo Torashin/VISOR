@@ -153,6 +153,10 @@ impl Machine {
         idle < self.cfg.idle_grace
     }
 
+    pub(super) fn camera_wake_ready(&self) -> bool {
+        self.state == State::Watching && self.face_run >= self.cfg.wake_confirm
+    }
+
     pub(super) fn presence_evidence(&self) -> PresenceEvidence {
         if self.probation.is_some() || self.sighting.is_some_and(|s| !s.confirmed) {
             PresenceEvidence::Acquiring

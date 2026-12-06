@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::time::Instant;
 
 pub(super) const GRID_WIDTH: usize = 32;
 pub(super) const GRID_HEIGHT: usize = 24;
@@ -24,7 +25,23 @@ pub struct MotionReading {
     pub large_change_in_region: bool,
 }
 
+/// Motion observed through the newest capture, including frames the detector skipped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MotionSample {
+    pub last_motion: Option<Instant>,
+    pub last_motion_in_region: Option<Instant>,
+    pub last_large_change_in_region: Option<Instant>,
+}
+
 impl MotionReading {
+    pub fn at(self, now: Instant) -> MotionSample {
+        MotionSample {
+            last_motion: self.any.then_some(now),
+            last_motion_in_region: self.in_region.then_some(now),
+            last_large_change_in_region: self.large_change_in_region.then_some(now),
+        }
+    }
+
     pub(super) fn compare(previous: &Grid, current: &Grid, region: Option<MotionRegion>) -> Self {
         let area = region.map(|r| {
             (

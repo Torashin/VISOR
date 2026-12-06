@@ -41,6 +41,7 @@ pub const GUARD: Duration = Duration::from_secs(30);
 /// that ignored the first while Windows reported it on. The input is a
 /// zero-distance mouse move, harmless on a screen that is already on.
 pub const NUDGE_AFTER: Duration = Duration::from_secs(4);
+const UNEXPECTED_WAKE_GRACE: Duration = Duration::from_secs(15);
 
 /// What `Resolver::tick` should do on this pump turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,8 @@ pub enum StandbyStep {
     Wait,
     /// Send a wake input.
     Send,
+    /// The panel turned on without a wake request and is still meant to be asleep.
+    Sleep,
     /// The wake was confirmed or given up on: the power change has settled.
     Settled,
     /// Nothing left to watch. Drop this record.
@@ -59,6 +62,7 @@ enum Phase {
     Asleep,
     Queued {
         requested: Instant,
+        for_camera: bool,
     },
     Waking {
         started: Instant,
@@ -79,11 +83,12 @@ enum Phase {
 
 #[derive(Debug, Clone, Copy)]
 pub struct StandbyWake {
-    down_at: Instant,
+    down_at: Option<Instant>,
     /// The number of the last report before the power-down.
     seq_at_down: u32,
     /// Windows has reported the display off since the power-down.
     off_seen: bool,
+    unexpected_on_since: Option<Instant>,
     phase: Phase,
 }
 
@@ -96,17 +101,38 @@ impl StandbyWake {
     /// display-state report at that moment.
     pub fn new(now: Instant, report: Option<Report>) -> Self {
         Self {
-            down_at: now,
+            down_at: Some(now),
             seq_at_down: seq(report),
-            off_seen: false,
+            off_seen: report.is_some_and(|report| !report.on),
+            unexpected_on_since: None,
             phase: Phase::Asleep,
         }
     }
 
+    pub(super) fn from_windows_off(now: Instant, report: Report) -> Self {
+        Self {
+            down_at: None,
+            seq_at_down: report.seq,
+            off_seen: true,
+            unexpected_on_since: None,
+            phase: Phase::Queued {
+                requested: now,
+                for_camera: true,
+            },
+        }
+    }
+
+    pub(super) fn is_external(&self) -> bool {
+        self.down_at.is_none()
+    }
+
     /// VISOR wants the panel back. Queued until the dwell is over.
-    pub fn request_wake(&mut self, now: Instant) {
+    pub fn request_wake(&mut self, now: Instant, for_camera: bool) {
         if matches!(self.phase, Phase::Asleep) {
-            self.phase = Phase::Queued { requested: now };
+            self.phase = Phase::Queued {
+                requested: now,
+                for_camera,
+            };
         }
     }
 
@@ -117,6 +143,7 @@ impl StandbyWake {
         let queued = matches!(self.phase, Phase::Queued { .. });
         if queued {
             self.phase = Phase::Asleep;
+            self.unexpected_on_since = None;
         }
         queued
     }
@@ -130,11 +157,35 @@ impl StandbyWake {
         let fresh = report.filter(|r| r.seq > self.seq_at_down);
         if fresh.is_some_and(|r| !r.on) {
             self.off_seen = true;
+            self.unexpected_on_since = None;
         }
         match self.phase {
+            Phase::Queued {
+                for_camera: false, ..
+            } if self.off_seen && fresh.is_some_and(|report| report.on) => {
+                // Windows has already woken the display, usually after real
+                // input. Guard the wake without injecting any extra input.
+                self.phase = Phase::Guard {
+                    started: now,
+                    first_sent: now,
+                    confirmed_at: now,
+                    seq_at_confirm: seq(report),
+                    nudged: true,
+                };
+                tracing::info!("Windows already woke the display");
+                StandbyStep::Settled
+            }
             Phase::Asleep | Phase::Queued { .. } if !self.dwell_over(now) => StandbyStep::Wait,
+            Phase::Asleep if self.off_seen && fresh.is_some_and(|report| report.on) => {
+                let since = *self.unexpected_on_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= UNEXPECTED_WAKE_GRACE {
+                    StandbyStep::Sleep
+                } else {
+                    StandbyStep::Wait
+                }
+            }
             Phase::Asleep => StandbyStep::Wait,
-            Phase::Queued { requested } => {
+            Phase::Queued { requested, .. } => {
                 tracing::info!(
                     held_ms = now.saturating_duration_since(requested).as_millis() as u64,
                     off_reported = self.off_seen,
@@ -238,14 +289,27 @@ impl StandbyWake {
     }
 
     fn dwell_over(&self, now: Instant) -> bool {
-        let since = now.saturating_duration_since(self.down_at);
-        since >= MIN_OFF_DWELL && (self.off_seen || since >= OFF_REPORT_WAIT)
+        self.down_at.is_none_or(|down_at| {
+            let since = now.saturating_duration_since(down_at);
+            since >= MIN_OFF_DWELL && (self.off_seen || since >= OFF_REPORT_WAIT)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_off_report_allows_a_wake_without_waiting_for_a_second_off_report() {
+        let now = Instant::now();
+        let off = Report { on: false, seq: 8 };
+        let mut wake = StandbyWake::from_windows_off(now, off);
+        assert_eq!(wake.step(now, Some(off)), StandbyStep::Send);
+        assert_eq!(wake.step(now, Some(off)), StandbyStep::Wait);
+        let on = Report { on: true, seq: 9 };
+        assert_eq!(wake.step(now, Some(on)), StandbyStep::Settled);
+    }
 
     #[test]
     fn standby_requires_restored_and_settled_brightness() {
@@ -278,7 +342,7 @@ mod tests {
         let t0 = Instant::now();
         let mut w = StandbyWake::new(t0, report(ON, 1));
         assert_eq!(w.step(t0 + ms(250), report(OFF, 2)), StandbyStep::Wait);
-        w.request_wake(t0 + wake_at);
+        w.request_wake(t0 + wake_at, true);
         (w, t0)
     }
 
@@ -316,7 +380,7 @@ mod tests {
         // Windows has not reported off yet: its on is the old one.
         let t0 = Instant::now();
         let mut w = StandbyWake::new(t0, report(ON, 1));
-        w.request_wake(t0 + ms(100));
+        w.request_wake(t0 + ms(100), true);
         assert_eq!(w.step(t0 + MIN_OFF_DWELL, report(ON, 1)), StandbyStep::Wait);
         assert_eq!(
             w.step(t0 + OFF_REPORT_WAIT - ms(1), report(ON, 1)),
@@ -334,7 +398,7 @@ mod tests {
         // nor that off confirms; the on after it does.
         let t0 = Instant::now();
         let mut w = StandbyWake::new(t0, report(ON, 1));
-        w.request_wake(t0);
+        w.request_wake(t0, true);
         assert_eq!(
             w.step(t0 + MIN_OFF_DWELL, report(OFF, 2)),
             StandbyStep::Send
@@ -361,7 +425,7 @@ mod tests {
         // Its on is current, not stale: waiting for another would give up.
         let t0 = Instant::now();
         let mut w = StandbyWake::new(t0, report(ON, 1));
-        w.request_wake(t0);
+        w.request_wake(t0, true);
         assert_eq!(
             w.step(t0 + OFF_REPORT_WAIT, report(ON, 1)),
             StandbyStep::Send
@@ -406,6 +470,57 @@ mod tests {
         assert_eq!(
             w.step(first_sent + secs(10), report(ON, 3)),
             StandbyStep::Wait
+        );
+    }
+
+    #[test]
+    fn a_display_that_windows_already_woke_needs_no_injected_input() {
+        let t0 = Instant::now();
+        let mut w = StandbyWake::new(t0, report(ON, 1));
+        let _ = w.step(t0 + ms(250), report(OFF, 2));
+        w.request_wake(t0 + secs(2), false);
+        assert_eq!(w.step(t0 + secs(2), report(ON, 3)), StandbyStep::Settled);
+        assert_eq!(w.step(t0 + secs(10), report(ON, 3)), StandbyStep::Wait);
+    }
+
+    #[test]
+    fn an_unattended_display_that_wakes_by_itself_goes_back_to_standby() {
+        let t0 = Instant::now();
+        let mut w = StandbyWake::new(t0, report(ON, 1));
+        assert_eq!(w.step(t0 + secs(5), report(ON, 1)), StandbyStep::Wait);
+        assert_eq!(w.step(t0 + secs(6), report(OFF, 2)), StandbyStep::Wait);
+        let woke = t0 + secs(300);
+        assert_eq!(w.step(woke, report(ON, 3)), StandbyStep::Wait);
+        assert_eq!(w.step(woke + secs(14), report(ON, 3)), StandbyStep::Wait);
+        assert_eq!(
+            w.step(woke + UNEXPECTED_WAKE_GRACE, report(ON, 3)),
+            StandbyStep::Sleep
+        );
+    }
+
+    #[test]
+    fn a_display_already_off_when_visor_requests_standby_is_still_watched() {
+        let t0 = Instant::now();
+        let mut w = StandbyWake::new(t0, report(OFF, 2));
+        let woke = t0 + secs(300);
+        assert_eq!(w.step(woke, report(ON, 3)), StandbyStep::Wait);
+        assert_eq!(
+            w.step(woke + UNEXPECTED_WAKE_GRACE, report(ON, 3)),
+            StandbyStep::Sleep
+        );
+    }
+
+    #[test]
+    fn an_input_wake_takes_priority_over_returning_to_standby() {
+        let t0 = Instant::now();
+        let mut w = StandbyWake::new(t0, report(ON, 1));
+        let _ = w.step(t0 + secs(6), report(OFF, 2));
+        let woke = t0 + secs(300);
+        assert_eq!(w.step(woke, report(ON, 3)), StandbyStep::Wait);
+        w.request_wake(woke + UNEXPECTED_WAKE_GRACE, false);
+        assert_eq!(
+            w.step(woke + UNEXPECTED_WAKE_GRACE, report(ON, 3)),
+            StandbyStep::Settled
         );
     }
 

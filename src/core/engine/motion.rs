@@ -1,6 +1,6 @@
 use super::{Engine, PREVIEW_CADENCE, wants_camera};
 use crate::core::types::{Command, FaceResult, PresenceEvidence, State};
-use crate::sense::motion::{MotionReading, MotionRegion};
+use crate::sense::motion::{MotionRegion, MotionSample};
 use crate::sense::person::at_desk;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 const BURST_INTERVAL: Duration = Duration::from_millis(125);
 const BURST_LIMIT: Duration = Duration::from_millis(900);
+const DARK_RETRY_INTERVAL: Duration = Duration::from_millis(200);
 const QUIET_TAIL: Duration = Duration::from_millis(300);
 const FRAME_TIMEOUT: Duration = Duration::from_millis(1250);
 const INPUT_POLL: Duration = Duration::from_millis(200);
@@ -22,12 +23,13 @@ struct Burst {
 #[derive(Default)]
 pub(super) struct MotionSchedule {
     last_probe: Option<Instant>,
+    last_probe_started: Option<Instant>,
     last_frame: Option<Instant>,
     evidence: PresenceEvidence,
-    region: Option<MotionRegion>,
     nearby_motion: bool,
     early_probe: bool,
     burst: Option<Burst>,
+    dark_motion: Option<Instant>,
 }
 
 impl MotionSchedule {
@@ -35,15 +37,10 @@ impl MotionSchedule {
         self.last_probe.get_or_insert(now);
     }
 
-    pub(super) fn probed(
-        &mut self,
-        now: Instant,
-        evidence: PresenceEvidence,
-        region: Option<MotionRegion>,
-    ) {
+    pub(super) fn probed(&mut self, now: Instant, evidence: PresenceEvidence) {
         self.last_probe = Some(now);
+        self.last_probe_started = Some(now);
         self.evidence = evidence;
-        self.region = region;
         self.nearby_motion = false;
         self.early_probe = false;
         if evidence == PresenceEvidence::Occupied {
@@ -92,19 +89,29 @@ impl MotionSchedule {
     pub(super) fn frame(
         &mut self,
         now: Instant,
-        reading: Option<MotionReading>,
+        sample: Option<MotionSample>,
         cadence: Duration,
         empty_cadence: Duration,
+        display_dark: bool,
     ) -> bool {
         let was_supported = self.last_frame.is_some();
-        self.last_frame = reading.map(|_| now);
-        let burst_probe = match reading {
+        self.last_frame = sample.map(|_| now);
+        if display_dark {
+            self.burst = None;
+        } else {
+            self.dark_motion = None;
+        }
+        let recent = |at: Instant| now.saturating_duration_since(at) < QUIET_TAIL;
+        let burst_probe = match sample {
+            Some(motion) if display_dark => {
+                self.dark_probe(now, motion.last_motion.filter(|at| recent(*at)))
+            }
             Some(motion) if self.evidence == PresenceEvidence::Occupied => {
-                self.early_probe |= motion.large_change_in_region;
-                self.nearby_motion |= motion.in_region;
+                self.early_probe |= motion.last_large_change_in_region.is_some_and(recent);
+                self.nearby_motion |= motion.last_motion_in_region.is_some_and(recent);
                 false
             }
-            Some(motion) => self.burst_probe(now, motion.any),
+            Some(motion) => self.burst_probe(now, motion.last_motion.is_some_and(recent)),
             None => {
                 self.early_probe |= was_supported && self.evidence == PresenceEvidence::Occupied;
                 self.nearby_motion = false;
@@ -115,6 +122,21 @@ impl MotionSchedule {
             || self
                 .probe_deadline(cadence, empty_cadence)
                 .is_some_and(|deadline| now >= deadline)
+    }
+
+    fn dark_probe(&mut self, now: Instant, motion: Option<Instant>) -> bool {
+        let previous = self.dark_motion;
+        let last = previous.max(motion);
+        self.dark_motion = last.filter(|last| now.saturating_duration_since(*last) < QUIET_TAIL);
+        let Some(last) = self.dark_motion else {
+            return false;
+        };
+
+        let new_burst = previous.is_none_or(|at| last.saturating_duration_since(at) >= QUIET_TAIL);
+        new_burst
+            || self
+                .last_probe_started
+                .is_none_or(|start| now.saturating_duration_since(start) >= DARK_RETRY_INTERVAL)
     }
 
     fn burst_probe(&mut self, now: Instant, moving: bool) -> bool {
@@ -189,7 +211,7 @@ impl Engine {
     pub(super) fn tick_interval(&self) -> Duration {
         if self.preview_hold {
             PREVIEW_CADENCE
-        } else if self.motion_active() {
+        } else if self.state() == State::Active || self.motion_active() {
             self.cadence.min(INPUT_POLL)
         } else {
             self.cadence
@@ -210,6 +232,7 @@ impl Engine {
             .is_some_and(|deadline| now >= deadline)
         {
             self.motion.last_frame = None;
+            self.arm_wake_capture();
             if let Some(face) = self.camera.probe_for_presence() {
                 return self.step_machine(self.idle.idle_for(), Some(face), now);
             }
@@ -231,13 +254,15 @@ impl Engine {
         }
 
         self.motion.start(now);
+        self.arm_wake_capture();
         let cadence = self.cadence;
         let empty_cadence = self.empty_cadence();
-        let face = self
-            .camera
-            .probe_motion(self.motion.region, &mut |reading| {
-                self.motion.frame(now, reading, cadence, empty_cadence)
-            });
+        let display_dark =
+            matches!(self.state(), State::Away | State::Deep) || self.new_windows_sleep().is_some();
+        let face = self.camera.probe_motion(now, &mut |sample| {
+            self.motion
+                .frame(now, sample, cadence, empty_cadence, display_dark)
+        });
         match face {
             Some(face) => self.step_machine(self.idle.idle_for(), Some(face), now),
             None => self.state(),
@@ -264,7 +289,8 @@ impl Engine {
         let region = (evidence == PresenceEvidence::Occupied)
             .then(|| self.motion_region(body_counts))
             .flatten();
-        self.motion.probed(now, evidence, region);
+        self.camera.set_motion_region(region);
+        self.motion.probed(now, evidence);
     }
 
     fn motion_region(&self, body_counts: bool) -> Option<MotionRegion> {

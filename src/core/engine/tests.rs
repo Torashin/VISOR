@@ -6,6 +6,125 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
 #[test]
+fn a_confirmed_sighting_while_watching_wakes_an_externally_slept_display_once() {
+    use crate::app::wake_images::WakeFrame;
+    use crate::sense::person::PersonBox;
+
+    #[derive(Default)]
+    struct WindowsDisplay {
+        off: Arc<std::sync::atomic::AtomicU32>,
+        wakes: Arc<Mutex<Vec<Option<WakeFrame>>>>,
+    }
+    impl DisplayControl for WindowsDisplay {
+        fn apply(&mut self, _: DisplayLevel) {}
+
+        fn windows_off(&self) -> Option<u32> {
+            let seq = self.off.load(Ordering::Relaxed);
+            (seq != 0).then_some(seq)
+        }
+
+        fn camera_wake(&mut self, frame: Option<WakeFrame>) {
+            self.wakes.lock().unwrap().push(frame);
+        }
+    }
+
+    #[derive(Default)]
+    struct NumberedCamera {
+        capture: bool,
+        count: u8,
+        frame: Option<WakeFrame>,
+        people: Vec<PersonBox>,
+    }
+    impl Camera for NumberedCamera {
+        fn open(&mut self) {}
+        fn close(&mut self) {}
+        fn probe(&mut self) -> FaceResult {
+            self.count += 1;
+            self.people = vec![PersonBox {
+                x: 0.25,
+                y: 0.25,
+                w: 0.5,
+                h: 0.5,
+                score: f32::from(self.count) / 10.0,
+            }];
+            self.frame = self.capture.then(|| WakeFrame {
+                width: 16,
+                height: 16,
+                luma: vec![self.count; 16 * 16],
+                faces: Vec::new(),
+                people: Vec::new(),
+            });
+            FaceResult::Face {
+                count: 1,
+                largest_ratio: 0.42,
+            }
+        }
+        fn set_wake_capture(&mut self, on: bool) {
+            self.capture = on;
+        }
+        fn take_wake_frame(&mut self) -> Option<WakeFrame> {
+            self.frame.take()
+        }
+        fn person_boxes(&self) -> Option<&[PersonBox]> {
+            Some(&self.people)
+        }
+    }
+
+    fn exercise(level: &str) -> Vec<Option<WakeFrame>> {
+        let mut cfg = Config::default();
+        cfg.presence.wake_confirm = 2;
+        cfg.log.level = level.into();
+        cfg.presence.detector = "both".into();
+        cfg.presence.person_min_score = 0.3;
+        let display = WindowsDisplay::default();
+        let off = Arc::clone(&display.off);
+        let wakes = Arc::clone(&display.wakes);
+        let idle = Arc::new(FakeIdle::new(Duration::from_secs(120)));
+        let mut engine = Engine::new(
+            cfg,
+            idle.clone(),
+            Box::<NumberedCamera>::default(),
+            Box::new(display),
+        );
+        let now = Instant::now();
+        assert_eq!(engine.tick(now), State::Watching);
+        off.store(1, Ordering::Relaxed);
+        for (seconds, expected) in [(1, 0), (2, 1), (3, 1), (4, 2)] {
+            if seconds == 4 {
+                off.store(3, Ordering::Relaxed);
+            }
+            assert_eq!(
+                engine.tick(now + Duration::from_secs(seconds)),
+                State::Watching
+            );
+            assert_eq!(wakes.lock().unwrap().len(), expected);
+        }
+        off.store(5, Ordering::Relaxed);
+        idle.set(Duration::ZERO);
+        assert_eq!(engine.tick(now + Duration::from_secs(5)), State::Active);
+        std::mem::take(&mut *wakes.lock().unwrap())
+    }
+    assert_eq!(exercise("info"), [None, None]);
+    let wakes = exercise("debug");
+    let frames: Vec<u8> = wakes
+        .iter()
+        .map(|frame| frame.as_ref().unwrap().luma[0])
+        .collect();
+    assert_eq!(frames, [2, 4]);
+    let detections: Vec<_> = wakes
+        .iter()
+        .map(|frame| {
+            let mark = frame.as_ref().unwrap().people[0];
+            (mark.x, mark.y, mark.w, mark.h, mark.score, mark.at_desk)
+        })
+        .collect();
+    assert_eq!(
+        detections,
+        [(4, 4, 8, 8, 20, false), (4, 4, 8, 8, 40, true)]
+    );
+}
+
+#[test]
 fn a_camera_check_from_active_leaves_the_camera_closed_again() {
     // The common case: the user asks from Active, where the camera is
     // deliberately off. Checking must not leave it running afterwards --

@@ -27,9 +27,9 @@ This version of VISOR has the following features:
   start is not mistaken for a fault, and a failed camera is retried after
   30 s, 1 min and 2 min, then every 5 min. This copes with a webcam plugged
   into the monitor's USB hub, which drops out as the monitor sleeps and wakes.
-- **Reliable wake from standby.** The wake waits until the monitor has
-  finished going to sleep, counts only a fresh "display on" report from
-  Windows as success, and wakes the monitor again if it falls back asleep.
+- **Wake from standby.** A camera sighting can wake a monitor put to sleep by
+  VISOR or by Windows. VISOR checks for a fresh display-on report from Windows
+  and retries if the monitor falls back asleep.
 - **Motion-triggered checks.** Movement in the camera picture triggers a
   presence check at once, so VISOR reacts sooner when you arrive and checks
   less often while nothing moves.
@@ -77,9 +77,13 @@ control and the tray all sit directly on Win32 and WinRT.
 
 ## Build and run
 
+Put the WinLibs C/C++ tools, CMake, and Ninja on `PATH` to build the bundled
+JPEG XL encoder and the Windows resources.
+
 ```
 git clone https://github.com/Torashin/VISOR.git
 cd VISOR
+$env:CMAKE_GENERATOR = "Ninja"
 cargo build --release
 ```
 
@@ -194,9 +198,23 @@ anything counts.
 
 ## Privacy
 
-VISOR analyses camera frames in-process and discards them. Its only network
-traffic is playback status and standby commands for an explicitly configured
-speaker on the local network. Audio samples and camera frames stay on the PC.
+VISOR analyses camera frames in-process. With log detail set to **High**, it
+saves the grayscale frame that triggered a camera wake from a blanked screen
+or monitor standby as a JPEG XL (`.jxl`) in `wake-images` under `%APPDATA%\VISOR`
+(beside `visor.exe` in portable mode).
+The image shows the detector's boxes on the grayscale frame. Person labels show
+confidence, how much of the frame the box fills, and whether it counted as being
+at the desk. Face labels show the face's height as a percentage of the frame.
+VISOR encodes the result at a JPEG-style quality of about 90. Open the files in
+a viewer that supports JPEG XL.
+VISOR deletes wake images after 48 hours while running and removes expired
+images on startup, including older `.jpg` wake images.
+High log detail also records the first keyboard or mouse action near each
+input wake, with a short movement summary for mouse wakes. The log records
+the key name or mouse action and movement size. These input wakes save no image.
+Audio samples and camera frames stay on the PC. VISOR uses the network for
+playback status and standby commands for an explicitly configured speaker on
+the local network.
 
 The camera also stays shut while you are using the machine: it opens only
 after `idle_grace` seconds without keyboard or mouse, and closes the moment
@@ -317,9 +335,11 @@ Both live in `%APPDATA%\VISOR\` (or beside `visor.exe` in portable mode; see
   restarting.
 - `%APPDATA%\VISOR\visor.log.YYYY-MM-DD` — the log, rotated daily, so look
   for today's date rather than a bare `visor.log`. Verbosity is controlled by
-  `[log] level` in the config (`"info"` by default). Setting it to `"debug"`
-  adds one line per camera probe showing exactly what the detector saw, which
-  is the fastest way to answer "why didn't it dim?".
+  `[log] level` in the config. **Normal** (`"info"`, the default) records
+  state changes and wake sources. **High** (`"debug"`) adds camera probe
+  details, wake images and the input details described above. **Warnings**
+  and **Errors** log problems at their respective levels. Changes made in the
+  tuning window take effect when saved.
 
 A config that fails to parse or fails validation (for example
 `dim_after >= away_after`, an out-of-range `dim_level`, or a non-positive

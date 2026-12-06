@@ -278,7 +278,9 @@ impl Field {
             BriefWakeReturn => "Off uses the normal dim and sleep timers after a camera wake.",
             WakeProbation => "If unconfirmed, the screen returns to dim, black, or sleep.",
             Theme => "OLED is a true black ground \u{2014} it haloes on an LCD.",
-            LogLevel => "Takes effect when VISOR restarts.",
+            LogLevel => {
+                "High also saves wake images and the key or mouse action that woke the screen."
+            }
             Strategy if cfg.display.strategy == "ddc" => {
                 "Only if your monitor wakes from it; see README."
             }
@@ -319,7 +321,7 @@ impl Field {
             FaceConfirm | WakeConfirm => CONFIRMS.iter().map(|c| c.to_string()).collect(),
             WakeProbation => secs_all(&PROBATION_SECS),
             Theme => fixed(&["Dark", "Light", "OLED"]),
-            LogLevel => fixed(&["Errors", "Warnings", "Normal", "Detailed"]),
+            LogLevel => fixed(&["Errors", "Warnings", "Normal", "High"]),
             Strategy => fixed(&["Auto", "DDC", "Overlay", "Broadcast"]),
             ChimeVolume => VOLUMES.iter().map(|v| format!("{v}%")).collect(),
             ConnectTimeout => secs_all(&CONNECT_SECS),

@@ -33,13 +33,14 @@ pub fn set_power(on: bool) {
 /// monitor goes back to sleep. Real input is what Windows turns the display on
 /// for, so this sends a mouse move of zero distance. The pointer does not move.
 ///
-/// It does reset the "time since last input" clock (`GetLastInputInfo`), so
-/// the time it was sent is kept in [`last_wake_tick`] for the idle source to
-/// discount.
+/// Give the event an explicit timestamp so the idle source can ignore this
+/// exact input, while still accepting device input around the wake.
 pub fn wake() {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
     };
+    // SAFETY: GetTickCount has no preconditions. Zero asks Windows to choose a time.
+    let tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount() }.max(1);
     let input = INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
@@ -48,26 +49,29 @@ pub fn wake() {
                 dy: 0,
                 mouseData: 0,
                 dwFlags: MOUSEEVENTF_MOVE,
-                time: 0,
+                time: tick,
                 dwExtraInfo: 0,
             },
         },
     };
-    // SAFETY: GetTickCount has no preconditions.
-    let tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
-    // Stored before sending, so the idle source can never see the input
-    // without also seeing that it was ours. 0 means "never", so avoid it.
-    LAST_WAKE_TICK.store(tick.max(1), std::sync::atomic::Ordering::Release);
+    // Keep the previous wake too, in case Windows still reports its timestamp
+    // while a retry is being sent. Publish before sending the new event.
+    let previous = WAKE_TICKS.load(Ordering::Relaxed);
+    let wakes = (previous << 32) | u64::from(tick);
+    WAKE_TICKS.store(wakes, Ordering::Release);
     // SAFETY: one fully initialised INPUT, and the size passed is its own.
     let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
     if sent != 1 {
+        let _ = WAKE_TICKS.compare_exchange(wakes, previous, Ordering::AcqRel, Ordering::Acquire);
         tracing::warn!("SendInput did not accept the wake move");
     }
 }
 
-/// `GetTickCount` when [`wake`] last sent its input, or 0 if it never has.
-static LAST_WAKE_TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Most recent two timestamps passed to SendInput. Zero means no wake sent.
+static WAKE_TICKS: AtomicU64 = AtomicU64::new(0);
 
-pub fn last_wake_tick() -> u32 {
-    LAST_WAKE_TICK.load(std::sync::atomic::Ordering::Acquire)
+pub fn wake_ticks() -> [u32; 2] {
+    let ticks = WAKE_TICKS.load(Ordering::Acquire);
+    [ticks as u32, (ticks >> 32) as u32]
 }
+use std::sync::atomic::{AtomicU64, Ordering};

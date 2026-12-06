@@ -9,7 +9,7 @@
 //! power-setting notifications. They need no DDC traffic, which matters: DDC
 //! polling while that monitor was in standby hung it until it was unplugged.
 
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM};
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
@@ -25,12 +25,8 @@ const CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6fe69556_704a_47a0_8f24_c2
 const UNKNOWN: u8 = u8::MAX;
 
 /// 0 off, 1 on, 2 dimmed (Windows' own dimming, which still counts as on).
-static DISPLAY_STATE: AtomicU8 = AtomicU8::new(UNKNOWN);
-
-/// How many display-state notifications have arrived. The value alone cannot
-/// tell a fresh "on" from one left over from before a power-down, so a wake
-/// is confirmed only by a report numbered after it was sent.
-static DISPLAY_SEQ: AtomicU32 = AtomicU32::new(0);
+// Publish the state and notification number together for the engine thread.
+static DISPLAY_REPORT: AtomicU64 = AtomicU64::new(UNKNOWN as u64);
 
 /// One display-state notification: whether it said on, and its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,26 +63,28 @@ pub unsafe fn on_power_setting(lparam: LPARAM) {
         return;
     };
     if s.PowerSetting == CONSOLE_DISPLAY_STATE && s.DataLength >= 1 {
-        DISPLAY_STATE.store(s.Data[0], Ordering::Release);
-        DISPLAY_SEQ.fetch_add(1, Ordering::AcqRel);
+        let seq = ((DISPLAY_REPORT.load(Ordering::Relaxed) >> 8) as u32).wrapping_add(1);
+        DISPLAY_REPORT.store(
+            (u64::from(seq) << 8) | u64::from(s.Data[0]),
+            Ordering::Release,
+        );
         tracing::info!(state = s.Data[0], "Windows display state");
+        crate::sense::idle::wake_input::windows_display(s.Data[0] != 0);
     }
 }
 
 /// The latest display-state report. `None` until Windows has sent one.
 ///
-/// Both atomics are written by the window procedure and read by
-/// `Resolver::tick`, which run on the same pump thread, so the pair is never
-/// seen half-updated.
 pub fn display_report() -> Option<Report> {
-    let on = match DISPLAY_STATE.load(Ordering::Acquire) {
+    let report = DISPLAY_REPORT.load(Ordering::Acquire);
+    let on = match report as u8 {
         UNKNOWN => return None,
         0 => false,
         _ => true,
     };
     Some(Report {
         on,
-        seq: DISPLAY_SEQ.load(Ordering::Acquire),
+        seq: (report >> 8) as u32,
     })
 }
 

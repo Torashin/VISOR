@@ -1,5 +1,6 @@
+use crate::app::wake_images::WakeFrame;
 use crate::core::types::FaceResult;
-use crate::sense::motion::{MotionReading, MotionRegion};
+use crate::sense::motion::{MotionRegion, MotionSample};
 use crate::sense::person::{PersonBox, PersonDetector};
 use crate::sense::preview::{FaceBox, PreviewFrame};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -12,10 +13,12 @@ use windows::Media::Capture::MediaCapture;
 use windows::Media::FaceAnalysis::FaceDetector;
 
 mod capture;
+mod frame_events;
 mod low_light;
 mod motion;
+use frame_events::{CapturedFrame, MotionStream};
 use low_light::{ExposureAccess, LowLight};
-use motion::{CloseOnDrop, MotionSampler, capture_bitmap, read_luma};
+use motion::{CloseOnDrop, capture_bitmap, read_luma};
 
 /// Lifecycle of the stream VISOR owns, independent of preview and presence.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -73,12 +76,14 @@ pub trait Camera {
     /// Set the wake signal before opening. It can be called from a WinRT thread.
     fn set_frame_notifier(&mut self, _notifier: Arc<dyn Fn() + Send + Sync>) {}
 
-    /// Sample a new frame and run presence detection on it if requested.
-    /// The decision receives `None` when a new frame cannot be sampled.
+    fn set_motion_region(&mut self, _region: Option<MotionRegion>) {}
+
+    /// Run presence detection on the newest sampled frame if requested.
+    /// The decision receives `None` if that frame did not support motion sampling.
     fn probe_motion(
         &mut self,
-        _region: Option<MotionRegion>,
-        _decide: &mut dyn FnMut(Option<MotionReading>) -> bool,
+        _now: Instant,
+        _decide: &mut dyn FnMut(Option<MotionSample>) -> bool,
     ) -> Option<FaceResult> {
         None
     }
@@ -100,6 +105,12 @@ pub trait Camera {
     /// The most recent preview frame, consumed. `None` unless preview is on
     /// and a frame was captured since the last call.
     fn take_preview(&mut self) -> Option<PreviewFrame> {
+        None
+    }
+
+    fn set_wake_capture(&mut self, _on: bool) {}
+
+    fn take_wake_frame(&mut self) -> Option<WakeFrame> {
         None
     }
 
@@ -174,12 +185,14 @@ pub struct WinRtCamera {
     frame_notifier: Option<Arc<dyn Fn() + Send + Sync>>,
     frame_event: Option<EventRegistrationToken>,
     latest_frame: Option<LatestFrame>,
-    motion: MotionSampler,
+    motion_stream: Option<Arc<Mutex<MotionStream>>>,
     detector: Option<FaceDetector>,
     face_enabled: bool,
     format: BitmapPixelFormat,
     preview: bool,
     last_preview: Option<PreviewFrame>,
+    wake_capture: bool,
+    wake_frame: Option<WakeFrame>,
     person: Option<PersonDetector>,
     person_boxes: Option<Vec<PersonBox>>,
     last_face_region: Option<MotionRegion>,
@@ -205,11 +218,13 @@ impl WinRtCamera {
             frame_notifier: None,
             frame_event: None,
             latest_frame: None,
-            motion: MotionSampler::default(),
+            motion_stream: None,
             detector: None,
             face_enabled: true,
             preview: false,
             last_preview: None,
+            wake_capture: false,
+            wake_frame: None,
             format: BitmapPixelFormat::Gray8,
             person: None,
             person_boxes: None,
@@ -222,7 +237,7 @@ impl WinRtCamera {
         self
     }
 
-    fn acquire_frame(&mut self, motion: bool) -> Option<CloseOnDrop<MediaFrameReference>> {
+    fn acquire_frame(&mut self, fresh_only: bool) -> Option<CloseOnDrop<MediaFrameReference>> {
         let frame = CloseOnDrop(
             self.reader.as_ref()?.TryAcquireLatestFrame().ok()?,
             MediaFrameReference::Close,
@@ -233,15 +248,29 @@ impl WinRtCamera {
                 &mut self.latest_frame,
                 time.Duration,
                 Instant::now(),
-                motion,
+                fresh_only,
             )
             .then_some(frame),
-            Err(_) if !motion => {
+            Err(_) if !fresh_only => {
                 // Periodic capture still works on a driver that omits timestamps.
                 self.latest_frame = None;
                 Some(frame)
             }
             Err(_) => None,
+        }
+    }
+
+    fn take_motion_frame(&mut self, now: Instant) -> Option<CapturedFrame> {
+        let frame = self.motion_stream.as_ref()?.lock().unwrap().take(now)?;
+        match frame.timestamp {
+            Some(timestamp) => {
+                LatestFrame::accept(&mut self.latest_frame, timestamp, frame.arrived, true)
+                    .then_some(frame)
+            }
+            None => {
+                self.latest_frame = None;
+                Some(frame)
+            }
         }
     }
 
@@ -267,6 +296,12 @@ impl WinRtCamera {
             self.open();
             if self.reader.is_none() {
                 return Some(FaceResult::Unknown);
+            }
+        }
+        if let Some(frame) = self.take_motion_frame(Instant::now()) {
+            if frame.bitmap.is_ok() {
+                self.observe_light(frame.brightness, true);
+                return Some(self.detect(frame.bitmap));
             }
         }
         let Some(frame) = self.acquire_frame(false) else {
@@ -299,6 +334,7 @@ impl WinRtCamera {
     }
 
     fn detect(&mut self, bitmap: windows::core::Result<CloseOnDrop<SoftwareBitmap>>) -> FaceResult {
+        self.wake_frame = None;
         self.last_face_region = None;
         self.person_boxes = None;
         if let Some(latest) = &mut self.latest_frame {
@@ -339,7 +375,7 @@ impl WinRtCamera {
         };
         let (face, boxes) = self.detect_faces(bitmap)?;
 
-        if self.preview || self.person.is_some() {
+        if self.preview || self.wake_capture || self.person.is_some() {
             match read_luma(bitmap) {
                 Ok((width, height, luma)) => {
                     if let Some(person) = self.person.as_mut() {
@@ -348,14 +384,19 @@ impl WinRtCamera {
                             Err(e) => tracing::debug!(error = %e, "person detection failed"),
                         }
                     }
-                    if self.preview {
-                        self.last_preview = Some(PreviewFrame {
+                    if self.preview || self.wake_capture {
+                        let frame = PreviewFrame {
                             width,
                             height,
                             luma,
                             faces: boxes,
                             people: Vec::new(),
-                        });
+                        };
+                        if self.preview {
+                            self.last_preview = Some(frame);
+                        } else {
+                            self.wake_frame = Some(frame);
+                        }
                     }
                 }
                 Err(e) => tracing::debug!(error = %e, "luminance frame capture failed"),
@@ -403,7 +444,7 @@ impl WinRtCamera {
                     height: bounds.Height as f32 / height,
                 });
             }
-            if self.preview {
+            if self.preview || self.wake_capture {
                 boxes.push(FaceBox {
                     x: bounds.X,
                     y: bounds.Y,
@@ -434,6 +475,9 @@ impl Camera for WinRtCamera {
     fn close(&mut self) {
         self.low_light.close();
         self.shared_start = None;
+        if let Some(stream) = self.motion_stream.take() {
+            stream.lock().unwrap().set_enabled(false);
+        }
         if let Some(reader) = self.reader.take() {
             if let Some(token) = self.frame_event.take()
                 && let Err(error) = reader.RemoveFrameArrived(token)
@@ -451,19 +495,22 @@ impl Camera for WinRtCamera {
         }
         self.detector = None;
         self.latest_frame = None;
-        self.motion = MotionSampler::default();
         self.last_face_region = None;
         self.person_boxes = None;
         // A frame from before the lens shut is not a preview of anything.
         // Dropping it here is what stops the window showing a stale picture
         // of the user next to a chip that says the camera is off.
         self.last_preview = None;
+        self.wake_frame = None;
         self.retry_at = None;
         self.status.set(CaptureState::Closed);
     }
 
     fn set_preview(&mut self, on: bool) {
         self.preview = on;
+        if let Some(stream) = &self.motion_stream {
+            stream.lock().unwrap().set_enabled(!on);
+        }
         if !on {
             self.last_preview = None;
         }
@@ -471,6 +518,14 @@ impl Camera for WinRtCamera {
 
     fn take_preview(&mut self) -> Option<PreviewFrame> {
         self.last_preview.take()
+    }
+
+    fn set_wake_capture(&mut self, on: bool) {
+        self.wake_capture = on;
+    }
+
+    fn take_wake_frame(&mut self) -> Option<WakeFrame> {
+        self.wake_frame.take()
     }
 
     fn set_person_detector(&mut self, on: bool) {
@@ -512,33 +567,26 @@ impl Camera for WinRtCamera {
         self.frame_notifier = Some(notifier);
     }
 
+    fn set_motion_region(&mut self, region: Option<MotionRegion>) {
+        if let Some(stream) = &self.motion_stream {
+            stream.lock().unwrap().set_region(region);
+        }
+    }
+
     fn probe_motion(
         &mut self,
-        region: Option<MotionRegion>,
-        decide: &mut dyn FnMut(Option<MotionReading>) -> bool,
+        now: Instant,
+        decide: &mut dyn FnMut(Option<MotionSample>) -> bool,
     ) -> Option<FaceResult> {
-        let Some(frame) = self.acquire_frame(true) else {
-            self.frame_missing();
-            return None;
-        };
-        let bitmap = capture_bitmap(&frame);
-        let reading = match &bitmap {
-            Ok(bitmap) => self.motion.observe(bitmap, region),
-            Err(_) => {
-                self.motion = MotionSampler::default();
-                None
-            }
-        };
-        if bitmap.is_ok() {
-            self.observe_light(self.motion.brightness(), true);
-        } else {
+        let frame = self.take_motion_frame(now)?;
+        if let Err(error) = &frame.bitmap {
+            let error = error.clone();
             drop(frame);
             self.frame_missing();
-            if self.is_waiting_for_frame() {
-                return None;
-            }
+            return (!self.is_waiting_for_frame() && decide(None)).then(|| self.detect(Err(error)));
         }
-        decide(reading).then(|| self.detect(bitmap))
+        self.observe_light(frame.brightness, true);
+        decide(frame.sample).then(|| self.detect(frame.bitmap))
     }
 
     fn last_face_region(&self) -> Option<MotionRegion> {
@@ -716,8 +764,10 @@ mod tests {
             "spec §2.1: a closed camera must never look like absence"
         );
         assert!(
-            cam.probe_motion(None, &mut |_| panic!("a closed camera has no frame"))
-                .is_none()
+            cam.probe_motion(Instant::now(), &mut |_| panic!(
+                "a closed camera has no frame"
+            ))
+            .is_none()
         );
     }
 

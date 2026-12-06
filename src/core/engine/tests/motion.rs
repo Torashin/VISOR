@@ -1,6 +1,6 @@
 use super::*;
 use crate::core::types::PresenceEvidence;
-use crate::sense::motion::{MotionReading, MotionRegion};
+use crate::sense::motion::{MotionReading, MotionRegion, MotionSample};
 use crate::sense::person::PersonBox;
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -58,6 +58,7 @@ struct Stream {
 #[derive(Default)]
 struct MotionCamera {
     stream: Arc<Mutex<Stream>>,
+    region: Option<MotionRegion>,
     person_enabled: bool,
     torso: bool,
 }
@@ -101,16 +102,20 @@ impl Camera for MotionCamera {
         self.stream.lock().unwrap().notifier = Some(notify);
     }
 
+    fn set_motion_region(&mut self, region: Option<MotionRegion>) {
+        self.region = region;
+    }
+
     fn probe_motion(
         &mut self,
-        region: Option<MotionRegion>,
-        decide: &mut dyn FnMut(Option<MotionReading>) -> bool,
+        now: Instant,
+        decide: &mut dyn FnMut(Option<MotionSample>) -> bool,
     ) -> Option<FaceResult> {
         let frame = self.stream.lock().unwrap().latest.take()?;
         if frame.motion.is_some_and(|m| m.in_region) {
-            assert_eq!(region, Some(FACE_BOX));
+            assert_eq!(self.region, Some(FACE_BOX));
         }
-        decide(frame.motion).then(|| self.detect(Some(frame)))
+        decide(frame.motion.map(|reading| reading.at(now))).then(|| self.detect(Some(frame)))
     }
 
     fn last_face_region(&self) -> Option<MotionRegion> {
@@ -416,8 +421,8 @@ fn watchdog_grace_starts_after_a_slow_detector_finishes() {
     let finish = start + Duration::from_secs(2);
     let cadence = Duration::from_secs(1);
     let mut schedule = MotionSchedule::default();
-    assert!(schedule.frame(start, Some(MOTION), cadence, cadence));
-    schedule.probed(start, PresenceEvidence::Empty, None);
+    assert!(schedule.frame(start, Some(MOTION.at(start)), cadence, cadence, false));
+    schedule.probed(start, PresenceEvidence::Empty);
     schedule.finish_processing(start, finish);
     assert_eq!(
         schedule.timer_deadline(cadence),
@@ -447,6 +452,18 @@ fn user_input_closes_the_camera_without_waiting_for_a_detection() {
 }
 
 #[test]
+fn after_an_away_input_wake_the_engine_polls_idleness_without_the_away_interval() {
+    let mut cfg = short_ladder();
+    cfg.presence.away_sample = Duration::from_secs(10);
+    let mut f = Fixture::new(cfg);
+    dim_empty_scene(&mut f);
+    assert_eq!(f.frame(1110, Some(QUIET), FaceResult::NoFace), State::Away);
+    f.idle.set(Duration::ZERO);
+    assert_eq!(f.frame(1150, Some(QUIET), PRESENT), State::Active);
+    assert!(f.engine.tick_interval() < Duration::from_secs(1));
+}
+
+#[test]
 fn preview_uses_its_own_timer_and_ignores_motion_notifications() {
     let mut f = Fixture::new(Config::default());
     f.engine.set_preview_hold(true);
@@ -464,26 +481,26 @@ fn a_burst_has_a_quiet_tail_and_persistent_motion_cannot_rearm_it() {
     let at = |ms| t + Duration::from_millis(ms);
     let cadence = Duration::from_secs(2);
     let mut schedule = MotionSchedule::default();
+    let frame = |schedule: &mut MotionSchedule, ms, reading: MotionReading| {
+        schedule.frame(at(ms), Some(reading.at(at(ms))), cadence, cadence, false)
+    };
     schedule.start(t);
-    assert!(schedule.frame(at(100), Some(MOTION), cadence, cadence));
-    schedule.probed(at(100), PresenceEvidence::Empty, None);
-    assert!(!schedule.frame(at(200), Some(QUIET), cadence, cadence));
-    assert!(schedule.frame(at(225), Some(QUIET), cadence, cadence));
-    schedule.probed(at(225), PresenceEvidence::Empty, None);
+    assert!(frame(&mut schedule, 100, MOTION));
+    schedule.probed(at(100), PresenceEvidence::Empty);
+    assert!(!frame(&mut schedule, 200, QUIET));
+    assert!(frame(&mut schedule, 225, QUIET));
+    schedule.probed(at(225), PresenceEvidence::Empty);
     for ms in (350..1100).step_by(125) {
-        if schedule.frame(at(ms), Some(MOTION), cadence, cadence) {
-            schedule.probed(at(ms), PresenceEvidence::Empty, None);
+        if frame(&mut schedule, ms, MOTION) {
+            schedule.probed(at(ms), PresenceEvidence::Empty);
         }
     }
     for ms in (1100..2100).step_by(100) {
-        assert!(
-            !schedule.frame(at(ms), Some(MOTION), cadence, cadence),
-            "at {ms} ms"
-        );
+        assert!(!frame(&mut schedule, ms, MOTION), "at {ms} ms");
     }
-    assert!(!schedule.frame(at(2100), Some(QUIET), cadence, cadence));
-    assert!(!schedule.frame(at(2400), Some(QUIET), cadence, cadence));
-    assert!(schedule.frame(at(2410), Some(MOTION), cadence, cadence));
+    assert!(!frame(&mut schedule, 2100, QUIET));
+    assert!(!frame(&mut schedule, 2400, QUIET));
+    assert!(frame(&mut schedule, 2410, MOTION));
 }
 
 #[test]
@@ -493,12 +510,55 @@ fn slow_processing_of_continuous_motion_does_not_rearm_the_burst() {
     let mut schedule = MotionSchedule::default();
     for (frame, ms) in (0..=2100).step_by(350).enumerate() {
         let now = start + Duration::from_millis(ms);
-        let detect = schedule.frame(now, Some(MOTION), cadence, cadence);
+        let detect = schedule.frame(now, Some(MOTION.at(now)), cadence, cadence, false);
         assert_eq!(detect, frame < 3, "at {ms} ms");
         if detect {
-            schedule.probed(now, PresenceEvidence::Empty, None);
+            schedule.probed(now, PresenceEvidence::Empty);
         }
     }
+}
+
+#[test]
+fn dark_checks_keep_running_until_motion_and_its_quiet_tail_end() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let cadence = Duration::from_secs(10);
+    let mut schedule = MotionSchedule::default();
+    // Windows can turn the display off with the last sighting still counted as occupied.
+    schedule.probed(start, PresenceEvidence::Occupied);
+    let frame = |schedule: &mut MotionSchedule, ms, sample: MotionSample| {
+        schedule.frame(at(ms), Some(sample), cadence, cadence, true)
+    };
+    // Motion was detected while the engine was handling an earlier frame.
+    assert!(frame(&mut schedule, 50, MOTION.at(at(35))));
+    schedule.probed(at(50), PresenceEvidence::Occupied);
+    schedule.finish_processing(at(50), at(225));
+    assert!(!frame(&mut schedule, 249, MOTION.at(at(245))));
+    for ms in (250..=1650).step_by(200) {
+        assert!(frame(&mut schedule, ms, MOTION.at(at(ms))), "at {ms} ms");
+        schedule.probed(at(ms), PresenceEvidence::Empty);
+        schedule.finish_processing(at(ms), at(ms + 175));
+    }
+    assert!(frame(&mut schedule, 1850, QUIET.at(at(1850))));
+    schedule.probed(at(1850), PresenceEvidence::Empty);
+    assert!(!frame(&mut schedule, 2050, QUIET.at(at(2050))));
+    assert!(!frame(&mut schedule, 2200, MOTION.at(at(1900))));
+    assert!(frame(&mut schedule, 2210, MOTION.at(at(2210))));
+}
+
+#[test]
+fn continuing_motion_wakes_the_black_screen_after_the_old_burst_limit() {
+    let mut cfg = short_ladder();
+    cfg.presence.away_sample = Duration::from_secs(10);
+    let mut f = Fixture::new(cfg);
+    dim_empty_scene(&mut f);
+    assert_eq!(f.frame(1110, Some(QUIET), FaceResult::NoFace), State::Away);
+    for ms in (1200..=2200).step_by(200) {
+        assert_eq!(f.frame(ms, Some(MOTION), FaceResult::NoFace), State::Away);
+        assert_eq!(f.detected().last(), Some(&Some(ms)));
+    }
+    assert_eq!(f.frame(2400, Some(MOTION), PRESENT), State::Watching);
+    assert_eq!(f.detected().last(), Some(&Some(2400)));
 }
 
 #[test]

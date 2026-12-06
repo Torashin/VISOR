@@ -1,3 +1,4 @@
+use crate::app::wake_images::WakeFrame;
 use crate::config::DisplayConfig;
 use crate::core::types::DisplayLevel;
 use std::sync::mpsc::Sender;
@@ -105,14 +106,33 @@ fn restore_attempts(restore_pending: bool) -> usize {
 /// is not `Send`, so `DdcMonitor` cannot cross threads at all. This forwards
 /// levels to the main thread, which owns the `Resolver` and does the real work.
 pub struct ChannelDisplay {
-    pub tx: Sender<DisplayLevel>,
+    pub tx: Sender<DisplayRequest>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum DisplayRequest {
+    Level(DisplayLevel),
+    InputWake,
+    CameraWake(Option<WakeFrame>),
 }
 
 impl DisplayControl for ChannelDisplay {
     fn apply(&mut self, level: DisplayLevel) {
         // A closed receiver means the pump is gone and the process is exiting.
         // Spec §8: a display failure must never propagate into a state change.
-        let _ = self.tx.send(level);
+        let _ = self.tx.send(DisplayRequest::Level(level));
+    }
+
+    fn windows_off(&self) -> Option<u32> {
+        power::display_report().filter(|r| !r.on).map(|r| r.seq)
+    }
+
+    fn camera_wake(&mut self, frame: Option<WakeFrame>) {
+        let _ = self.tx.send(DisplayRequest::CameraWake(frame));
+    }
+
+    fn input_wake(&mut self) {
+        let _ = self.tx.send(DisplayRequest::InputWake);
     }
 }
 
@@ -222,14 +242,39 @@ impl Resolver {
     /// Keep a wake going until it is confirmed, and run a deferred rescan
     /// once everything has settled. Called every pump turn.
     pub fn tick(&mut self, now: std::time::Instant) {
+        self.overlay.refresh_black();
         self.retry_restore(now);
+        let mut restore_ddc = false;
+        let mut return_to_standby = false;
         if let Some(s) = self.standby.as_mut() {
-            match s.step(now, power::display_report()) {
+            let report = power::display_report();
+            match s.step(now, report) {
                 standby::StandbyStep::Wait => {}
                 standby::StandbyStep::Send => broadcast::wake(),
-                standby::StandbyStep::Settled => self.power_changed_at = Some(now),
+                standby::StandbyStep::Sleep => return_to_standby = true,
+                standby::StandbyStep::Settled => {
+                    self.power_changed_at = Some(now);
+                    restore_ddc = s.is_external() && report.is_some_and(|r| r.on);
+                }
                 standby::StandbyStep::Over => self.standby = None,
             }
+        }
+        if return_to_standby
+            && self.powered_off == Some(PoweredOff::Standby)
+            && broadcast_allowed(&self.strategy, self.monitor_count())
+            && self.strategy != "overlay"
+            && self.brightness_ready_for_standby(now)
+        {
+            let before = power::display_report();
+            broadcast::set_power(false);
+            self.standby = Some(standby::StandbyWake::new(now, before));
+            self.power_changed_at = Some(now);
+            tracing::info!(
+                "returned an unattended display to Windows standby after an unexpected wake"
+            );
+        }
+        if restore_ddc && self.powered_off == Some(PoweredOff::Ddc) {
+            self.restore();
         }
         if let Some(mut watch) = self.ddc_waking.take() {
             // A DDC power-off leaves Windows' display state alone, so ask the
@@ -297,6 +342,10 @@ impl Resolver {
 
     /// Spec §6.2 — restore in a fixed order rather than by picking a mechanism.
     fn restore(&mut self) {
+        self.restore_display(false);
+    }
+
+    fn restore_display(&mut self, for_camera: bool) {
         // 1. Drop the overlay first; it is the fastest thing to undo.
         self.overlay.apply(DisplayLevel::Full);
 
@@ -311,7 +360,7 @@ impl Resolver {
                 let now = std::time::Instant::now();
                 self.standby
                     .get_or_insert_with(|| standby::StandbyWake::new(now, power::display_report()))
-                    .request_wake(now);
+                    .request_wake(now, for_camera);
                 self.power_changed_at = Some(now);
                 return;
             }
@@ -373,6 +422,30 @@ impl Resolver {
 }
 
 impl Resolver {
+    /// Return whether this sighting requested a wake from physical standby.
+    pub fn camera_wake(&mut self) -> bool {
+        let off = power::display_report().filter(|r| !r.on);
+        if let Some(report) = off
+            && self.powered_off != Some(PoweredOff::Standby)
+        {
+            if self.standby.as_ref().is_some_and(|w| w.in_progress()) {
+                return false;
+            }
+            self.overlay.apply(DisplayLevel::Full);
+            let now = std::time::Instant::now();
+            self.standby = Some(standby::StandbyWake::from_windows_off(now, report));
+            self.power_changed_at = Some(now);
+            if self.brightness_restore_pending() {
+                self.note_restore(false, now);
+            }
+            tracing::info!("camera wake from Windows-initiated display sleep");
+            return true;
+        }
+        let asleep = off.is_some() || self.powered_off == Some(PoweredOff::Ddc);
+        self.restore_display(true);
+        asleep
+    }
+
     pub fn display_asleep(&self) -> bool {
         match self.powered_off {
             Some(PoweredOff::Standby) => power::display_report().is_some_and(|report| !report.on),
@@ -406,11 +479,14 @@ impl Resolver {
             tracing::warn!("brightness is unsettled; using the black overlay instead of standby");
             return;
         }
-        broadcast::set_power(false);
+        // The broadcast can deliver the Windows off notification synchronously.
+        // Keep the preceding report as the baseline so that off still counts.
+        let before = power::display_report();
         let now = std::time::Instant::now();
+        broadcast::set_power(false);
         self.powered_off = Some(PoweredOff::Standby);
         self.ddc_waking = None;
-        self.standby = Some(standby::StandbyWake::new(now, power::display_report()));
+        self.standby = Some(standby::StandbyWake::new(now, before));
         self.power_changed_at = Some(now);
         tracing::info!("display in Windows standby");
     }
@@ -543,6 +619,18 @@ pub trait DisplayControl: Send {
     /// Bring every target monitor to `level`. Errors are logged internally;
     /// a failure must never propagate into a state change (spec §8).
     fn apply(&mut self, level: DisplayLevel);
+
+    fn windows_off(&self) -> Option<u32> {
+        None
+    }
+
+    fn camera_wake(&mut self, _frame: Option<WakeFrame>) {
+        self.apply(DisplayLevel::Full);
+    }
+
+    fn input_wake(&mut self) {
+        self.apply(DisplayLevel::Full);
+    }
 }
 
 pub struct SpyDisplay {

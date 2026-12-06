@@ -72,6 +72,8 @@ pub struct Engine {
     idle: Arc<dyn IdleSource + Sync>,
     camera: Box<dyn Camera>,
     display: Box<dyn DisplayControl>,
+    last_windows_wake: Option<u32>,
+    wake_images_enabled: bool,
     camera_open: bool,
     cadence: Duration,
     away_cadence: Duration,
@@ -126,6 +128,8 @@ impl Engine {
             idle,
             camera,
             display,
+            last_windows_wake: None,
+            wake_images_enabled: crate::logging::high(&cfg.log.level),
             camera_open: false,
             cadence: Duration::from_secs(1),
             away_cadence: cfg.presence.away_sample,
@@ -276,6 +280,7 @@ impl Engine {
         self.display.apply(DisplayLevel::Full);
         self.machine = Self::build_machine(&cfg);
         self.away_cadence = cfg.presence.away_sample;
+        self.wake_images_enabled = crate::logging::high(&cfg.log.level);
         self.motion = MotionSchedule::default();
         self.min_face_ratio = cfg.presence.min_face_ratio;
         self.chime_cfg = cfg.chime.clone();
@@ -318,6 +323,7 @@ impl Engine {
         }
         let idle = self.idle.idle_for();
         let face = if self.camera_open {
+            self.arm_wake_capture();
             let face = self.camera.probe_for_presence();
             if face.is_none() && !self.machine.input_active(idle) {
                 return self.state();
@@ -327,6 +333,19 @@ impl Engine {
             None
         };
         self.step_machine(idle, face, now)
+    }
+
+    fn arm_wake_capture(&mut self) {
+        let capture = self.wake_images_enabled
+            && (matches!(self.state(), State::Away | State::Deep)
+                || self.new_windows_sleep().is_some());
+        self.camera.set_wake_capture(capture);
+    }
+
+    fn new_windows_sleep(&self) -> Option<u32> {
+        self.display
+            .windows_off()
+            .filter(|seq| Some(*seq) != self.last_windows_wake)
     }
 
     fn step_machine(&mut self, idle: Duration, face: Option<FaceResult>, now: Instant) -> State {
@@ -345,18 +364,36 @@ impl Engine {
                 .set_display_settling(flag.load(Ordering::Relaxed));
         }
         let before = self.machine.state();
-        let (state, effects) = self.machine.step_sensed(idle, sensed, person, now);
-        // The single most useful line in the log. Without it a user watching
-        // VISOR do nothing has no way to tell whether it never went idle,
-        // never saw the camera, or is sitting in a rung it will not leave --
-        // the display lines below only fire when something visibly changed.
+        let (state, mut effects) = self.machine.step_sensed(idle, sensed, person, now);
+        let event = self.machine.wake_event();
         if state != before {
             tracing::info!(?before, after = ?state, face = ?sensed, person, idle_secs = idle.as_secs(), "state");
         }
         self.update_speaker_standby(state == State::Deep);
+        let windows_sleep = self.new_windows_sleep();
+        let mut frame = self.camera.take_wake_frame();
+        if matches!(event, Some(WakeEvent::Woke { .. }))
+            || (face.is_some() && windows_sleep.is_some() && self.machine.camera_wake_ready())
+        {
+            if let Some(report) = windows_sleep {
+                self.last_windows_wake = Some(report);
+            }
+            effects.retain(|e| *e != Effect::SetDisplay(DisplayLevel::Full));
+            if let Some(frame) = &mut frame
+                && let Some(boxes) = self.camera.person_boxes()
+            {
+                frame.mark_people(boxes, &self.desk_rule);
+            }
+            tracing::info!(?state, "camera requested full display");
+            self.display.camera_wake(frame);
+        } else if wants_camera(before) && state == State::Active && self.machine.input_active(idle)
+        {
+            effects.retain(|e| *e != Effect::SetDisplay(DisplayLevel::Full));
+            self.display.input_wake();
+        }
         self.apply(effects, state);
         self.record_motion_probe(now, face, person);
-        self.greet_on_wake(self.machine.wake_event(), now);
+        self.greet_on_wake(event, now);
         self.publish_progress(self.machine.progress(idle, now));
         state
     }

@@ -1,6 +1,6 @@
 [package]
 name = "visor"
-version = "0.1.0"
+version = "0.11.0"
 edition = "2024"
 
 [lib]
@@ -74,6 +74,10 @@ features = [
 # HRESULT, a refused buffer), and without a subscriber those reasons are
 # written to a logger nobody installed. No new crate enters the lock file.
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[build-dependencies]
+cc = "1"
+jpegxl-src = "0.13"
 
 [profile.release]
 opt-level = "z"

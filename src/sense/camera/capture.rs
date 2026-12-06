@@ -1,8 +1,11 @@
+use super::frame_events::MotionStream;
 use super::low_light::ExposureAccess;
 use super::{Camera, CaptureState, OPEN_RETRY, WinRtCamera};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Capture::Frames::{
+    MediaFrameArrivedEventArgs, MediaFrameReader, MediaFrameReaderAcquisitionMode,
     MediaFrameReaderStartStatus, MediaFrameSource, MediaFrameSourceKind,
 };
 use windows::Media::Capture::{
@@ -95,6 +98,9 @@ impl WinRtCamera {
         };
 
         let reader = capture.CreateFrameReaderAsync(&source)?.get()?;
+        if let Err(error) = reader.SetAcquisitionMode(MediaFrameReaderAcquisitionMode::Realtime) {
+            tracing::debug!(%error, "camera reader kept its default acquisition mode");
+        }
         let status = reader.StartAsync()?.get()?;
         if status != MediaFrameReaderStartStatus::Success {
             return Err(windows::core::Error::new(
@@ -104,12 +110,27 @@ impl WinRtCamera {
         }
 
         if let Some(notify) = self.frame_notifier.clone() {
-            let handler = TypedEventHandler::new(move |_, _| {
-                notify();
-                Ok(())
-            });
+            let stream = Arc::new(Mutex::new(MotionStream::new(!self.preview)));
+            let callback_stream = Arc::clone(&stream);
+            let handler = TypedEventHandler::<MediaFrameReader, MediaFrameArrivedEventArgs>::new(
+                move |reader, _| {
+                    let published = reader.as_ref().is_some_and(|reader| {
+                        callback_stream
+                            .lock()
+                            .unwrap()
+                            .receive(reader, Instant::now())
+                    });
+                    if published {
+                        notify();
+                    }
+                    Ok(())
+                },
+            );
             match reader.FrameArrived(&handler) {
-                Ok(token) => self.frame_event = Some(token),
+                Ok(token) => {
+                    self.frame_event = Some(token);
+                    self.motion_stream = Some(stream);
+                }
                 Err(error) => tracing::warn!(%error, "camera frame notifications unavailable"),
             }
         }

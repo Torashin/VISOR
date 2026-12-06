@@ -72,6 +72,7 @@ impl Resolver {
         if self.powered_off.is_some()
             || self.ddc_waking.is_some()
             || self.standby.as_ref().is_some_and(|s| s.in_progress())
+            || super::power::display_report().is_some_and(|report| !report.on)
         {
             return;
         }

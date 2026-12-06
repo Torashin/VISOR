@@ -27,7 +27,8 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
 Copy-Item $exe $stage
-Copy-Item README.md, LICENSE $stage
+New-Item -ItemType File -Path (Join-Path $stage 'visor.portable') | Out-Null
+Copy-Item README.md, LICENSE, LICENSE-JPEG-XL $stage
 # The person model is built into the exe; its licence travels with it.
 Copy-Item models\LICENSE-YOLOX $stage
 

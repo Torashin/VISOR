@@ -116,8 +116,13 @@ fn the_channel_display_forwards_levels_without_touching_windows() {
     let mut d = ChannelDisplay { tx };
     d.apply(DisplayLevel::Dim(20));
     d.apply(DisplayLevel::Full);
-    assert_eq!(rx.try_recv(), Ok(DisplayLevel::Dim(20)));
-    assert_eq!(rx.try_recv(), Ok(DisplayLevel::Full));
+    assert_eq!(
+        rx.try_recv(),
+        Ok(DisplayRequest::Level(DisplayLevel::Dim(20)))
+    );
+    assert_eq!(rx.try_recv(), Ok(DisplayRequest::Level(DisplayLevel::Full)));
+    d.camera_wake(None);
+    assert_eq!(rx.try_recv(), Ok(DisplayRequest::CameraWake(None)));
 }
 
 #[test]

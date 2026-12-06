@@ -4,6 +4,7 @@
 pub mod autostart;
 pub mod instance;
 pub mod paths;
+pub mod wake_images;
 
 /// The argument the Run value passes, so a launch at logon can be told apart
 /// from one by hand (in the log, for now).

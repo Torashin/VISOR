@@ -49,7 +49,7 @@ fn main() {
     // Load once with defaults so we know what level to log at, then re-read
     // through the logger so parse failures are actually recorded.
     let bootstrap = Config::load_or_default(&path);
-    let _guard = match visor::logging::init(&bootstrap.log.level) {
+    let (_guard, log) = match visor::logging::init(&bootstrap.log.level) {
         Ok(g) => g,
         Err(e) => {
             // The only path in the program with nowhere to log to, because
@@ -130,6 +130,14 @@ fn main() {
     let progress: visor::core::engine::ProgressSlot = Arc::new(std::sync::Mutex::new(None));
     let settling: visor::core::engine::SettlingFlag = Arc::default();
     let display_asleep: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+    let wake_images = match visor::app::wake_images::WakeImages::spawn(visor::app::paths::data_dir())
+    {
+        Ok(images) => Some(images),
+        Err(error) => {
+            tracing::warn!(%error, "wake image storage could not start");
+            None
+        }
+    };
     let handle = thread::spawn({
         let status = Arc::clone(&status);
         let progress = Arc::clone(&progress);
@@ -175,6 +183,8 @@ fn main() {
                 progress,
                 display_settling: settling,
                 display_asleep,
+                wake_images,
+                log,
                 instance,
             },
             level_rx,
