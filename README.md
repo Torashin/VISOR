@@ -10,6 +10,19 @@
 > (listed below). It may not keep up with changes made to the original, so
 > for the creator's own version, see their repository.
 
+## Download
+
+VISOR v0.11 is available for Windows 10 and 11 (x64).
+
+- [Portable ZIP](https://github.com/Torashin/VISOR/releases/download/v0.11/VISOR-v0.11-windows-x64-portable.zip).
+  Extract it to a writable folder and run `visor.exe`. The included
+  `visor.portable` file keeps config and logs in that folder.
+- [Standalone `visor.exe`](https://github.com/Torashin/VISOR/releases/download/v0.11/visor.exe).
+  Save it in a folder of your choice and run it. By default, config and logs
+  go in `%APPDATA%\VISOR`.
+
+See [GitHub Releases](https://github.com/Torashin/VISOR/releases) for release notes and other versions.
+
 ## What this version adds
 
 This version of VISOR has the following features:
@@ -68,7 +81,6 @@ VISOR processes camera frames and checks audio activity on the PC.
 | | |
 |---|---|
 | **OS** | Windows 10 or 11 (uses WinRT face analysis, Windows ML, Direct2D and DDC/CI) |
-| **Toolchain** | Rust stable, 2024 edition — `rustup` default toolchain is enough |
 | **Camera** | Any webcam Windows exposes through Media Foundation |
 | **Monitor** | Optional. A DDC/CI-capable monitor gets real backlight dimming; anything else falls back to a black overlay window automatically |
 
@@ -77,12 +89,15 @@ control and the tray all sit directly on Win32 and WinRT.
 
 ## Build and run
 
-Put the WinLibs C/C++ tools, CMake, and Ninja on `PATH` to build the bundled
-JPEG XL encoder and the Windows resources.
+The release uses the stable `x86_64-pc-windows-gnu` Rust toolchain. Put the
+WinLibs C/C++ tools, CMake, and Ninja on `PATH` to build the bundled JPEG XL
+encoder and the Windows resources. Run the following in PowerShell.
 
 ```
 git clone https://github.com/Torashin/VISOR.git
 cd VISOR
+rustup toolchain install stable-x86_64-pc-windows-gnu
+$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
 $env:CMAKE_GENERATOR = "Ninja"
 cargo build --release
 ```
@@ -98,18 +113,17 @@ cargo test --lib
 ```
 
 Code comments and this README cite the original design spec as "spec §x.y".
-That spec is in the upstream repository,
-[SirjohnQC/VISOR](https://github.com/SirjohnQC/VISOR), under
-`docs/superpowers/specs/`; this fork does not include it.
+The [original design spec](https://github.com/SirjohnQC/VISOR/blob/main/docs/superpowers/specs/2026-08-30-visor-design.md)
+is in the upstream SirjohnQC/VISOR repository.
 
 ## Install, run, start with Windows, uninstall
 
-VISOR is one file, `visor.exe`, with nothing to install. It needs no admin
-rights and no runtime DLLs; the person-detection model is built in.
+VISOR runs from `visor.exe` without an installer or admin rights. The
+person-detection model is built in.
 
-**Install.** Put `visor.exe` in any folder you like, for example
-`%LOCALAPPDATA%\Programs\VISOR`. A release zip from `scripts/package.ps1` (see
-below) holds the exe, this README and the licences.
+**Install.** Use the [downloads above](#download) to put VISOR in any writable
+folder, for example `%LOCALAPPDATA%\Programs\VISOR`. To upgrade, choose **Quit**
+from the tray menu before replacing `visor.exe`.
 
 **Run.** Double-click `visor.exe`. A tray icon appears and nothing else, which
 is correct. Only one VISOR runs per Windows session: starting it again opens
@@ -142,31 +156,31 @@ whole thing can live on a USB stick.
 3. Delete `visor.exe`, and `%APPDATA%\VISOR` (or, in portable mode, the
    folder it ran from).
 
-**Packaging a release.** `powershell -ExecutionPolicy Bypass -File
-scripts/package.ps1` builds the release exe, checks it carries its icon and
-version, and writes `dist/VISOR-<version>/` and `dist/VISOR-<version>.zip`.
-The version comes from `Cargo.toml`. The icon and version are embedded by
-`build.rs` with `windres`, which comes with the WinLibs toolchain; without
-it the build still works but the exe has no icon.
+**Packaging a release.** With the build tools on `PATH` and `CMAKE_GENERATOR`
+set to `Ninja`, run `powershell -ExecutionPolicy Bypass -File scripts/package.ps1`.
+The script builds `visor.exe` and checks its product name and version. It writes
+`dist/VISOR-<version>/` and `dist/VISOR-<version>.zip` with the exe, the portable
+marker, this README and the licences. The version comes from `Cargo.toml`.
+`build.rs` embeds the icon and version with `windres` from WinLibs.
 
 ## How `Deep` powers the monitor off
 
-At `deep_after` (15 minutes by default) VISOR puts the display into
-**Windows standby**: the same `SC_MONITORPOWER` mechanism Windows' own
-"Turn off my screen after…" setting uses. Windows stops sending a picture and
-the monitor goes to sleep. The black overlay stays underneath, so a panel that
-wakes on its own shows black, not the desktop.
+At `deep_after` (15 minutes by default), VISOR normally puts a single display
+into **Windows standby** using `SC_MONITORPOWER`. Windows stops sending a
+picture and the monitor sleeps. The black overlay stays up so a panel that
+wakes on its own still shows black.
 
-To wake it, VISOR sends a mouse move of zero distance: the pointer does not
-move, but Windows counts it as input and turns the display on. VISOR then waits
-for Windows to report the display on (`GUID_CONSOLE_DISPLAY_STATE`), and sends
-the move again every 3 seconds until it does, for up to a minute. The wake is
-held until at least 3 seconds after the power-down, so a monitor still going
-to sleep does not miss it, and only a report that arrives after the wake
-counts. For 30 seconds after a confirmed wake, a monitor that falls back
-asleep is woken again. VISOR does not count its own move as you touching the
-mouse. Real input always works too:
-Windows wakes the display for it whatever VISOR is doing.
+For a camera wake, VISOR sends a zero-distance mouse move to turn the display
+on without moving the pointer. If VISOR put the display to sleep, it waits at
+least 3 seconds from power-down before sending the move. If Windows has not
+reported the display off by then, VISOR waits up to 5 seconds from power-down.
+A camera wake from standby started by Windows has no such delay.
+
+If Windows reported the display off, VISOR waits for a fresh display-on report
+(`GUID_CONSOLE_DISPLAY_STATE`). It retries every 3 seconds for up to a minute.
+For 30 seconds after confirmation, VISOR watches for the display to fall asleep
+again and retries if needed. Windows can also wake the display on real input.
+VISOR ignores its own simulated move when measuring how long you have been away.
 
 Why not DDC/CI power-off, which VISOR used to send? On the monitor this was
 tested on, a DDC power-off left the panel deaf to DDC: no wake command reached
@@ -216,10 +230,10 @@ Audio samples and camera frames stay on the PC. VISOR uses the network for
 playback status and standby commands for an explicitly configured speaker on
 the local network.
 
-The camera also stays shut while you are using the machine: it opens only
-after `idle_grace` seconds without keyboard or mouse, and closes the moment
-you touch either. The camera's own hardware LED therefore tells the literal
-truth about when VISOR is looking.
+During normal monitoring, VISOR opens the camera after `idle_grace` seconds
+without keyboard or mouse input and closes it when you use either. The tuning
+window's live preview and the tray menu's **Check camera** can also open it
+while you are at the desk.
 
 ## The state ladder
 
@@ -235,9 +249,9 @@ truth about when VISOR is looking.
 
 With the defaults, standing up dims the panel at roughly 50 seconds after you
 last moved the mouse, blacks it at roughly 75 seconds, and powers it down
-after about 15 minutes. Any input — or, from a reduced state, a confirmed
-face — restores to full brightness immediately; there is no walking back up
-the ladder one rung at a time. `Degraded` shows a warning-coloured tray icon
+after about 15 minutes. Input or a confirmed camera sighting starts restoring
+full brightness. A sleeping display follows the wake sequence above.
+`Degraded` shows a warning-coloured tray icon
 and retries the camera after 30 seconds, 1 minute and 2 minutes, then every 5
 minutes.
 
@@ -314,15 +328,16 @@ windows_output = "Desk Speaker" # part of its name in Settings > System > Sound
 quiet_period = "5m"
 ```
 
-The quiet period starts when the monitor enters standby. Playback on the
-selected Windows output or reported by the speaker restarts the period. Waking
-the display cancels it. VISOR waits for a known Windows output and a current
-playback report from the speaker. An open Windows playback stream can defer
-standby even during a silent passage. An analogue or optical input also defers
-standby because the playback report cannot confirm silence on those inputs.
-A black overlay alone leaves the speaker timer idle.
-If the name matches nothing, the log lists every output device Windows knows
-so you can copy the right one.
+Speaker standby requires a quiet period while the display is asleep. VISOR
+normally checks playback on both the selected Windows output and the speaker.
+Playback restarts the period, and waking the display cancels it. An open
+Windows playback stream can defer standby even during a silent passage.
+The Mu-so cannot report playback on Bluetooth. In that mode, VISOR uses the
+Windows playback state only while the matching output is connected to this PC.
+Analogue and optical inputs defer standby because VISOR cannot confirm that
+they are quiet. A black overlay alone leaves the speaker timer idle.
+If VISOR cannot find the output, check its name in Windows **Settings > System > Sound**.
+Update `windows_output` to match part of that name.
 
 ## Config and log
 
@@ -431,17 +446,13 @@ blanking everything is what you want.
 
 ### The pointer on a black screen
 
-While the overlay is *dimming* it is click-through: you may well still be at
-the desk, and it must not eat your clicks. Once it goes fully black it stops
-being click-through, because owning hit-testing is the only way to stop
-Windows drawing a mouse pointer on top of an otherwise black screen — the
-cursor is composited above every window, so no amount of painting can cover
-it.
+Clicks pass through the dimming overlay. A fully black overlay hides the
+pointer over the covered screen, even if the mouse is still. VISOR restores
+the pointer when the overlay clears or the pointer moves off the covered
+screen.
 
-That means a fully black overlay does swallow mouse clicks. Moving the mouse
-is itself what ends `Away`, so the window is gone within a tick (`away_sample`,
-1s by default); the exposure is the first click of a return, and only if you
-click without moving first.
+The fully black overlay intercepts mouse clicks. Move the mouse to wake the
+screen before clicking in an app.
 
 ## Checking that the camera can actually see you
 
@@ -472,14 +483,13 @@ shut while you are present.
 
 ## Monitor requirements: DDC/CI
 
-Dimming and true power-off go through DDC/CI (VCP feature codes over the
-monitor's data channel) when the monitor supports it and confirms the write.
-**DDC/CI must be enabled in the monitor's on-screen menu** — it ships off on
-many panels. If it's off, or the monitor doesn't support it, or a DDC call
-isn't confirmed, VISOR automatically falls back to a black overlay window
-instead: pixels-off rather than true power-off. `Black` (the `Away` state)
-always uses the overlay regardless of DDC support, since an overlay restores
-instantly and never power-cycles the panel.
+VISOR uses DDC/CI commands over the monitor's data channel to dim the backlight
+when the monitor confirms the brightness change. **Enable DDC/CI in the
+monitor's on-screen menu** to use this feature.
+If DDC/CI is unavailable or the monitor cannot confirm the change, VISOR dims
+using a partially transparent black overlay. `Away` always uses an opaque
+black overlay. `Deep` normally uses Windows standby. The optional `ddc`
+strategy uses DDC/CI to turn the monitor off and on.
 
 ## HDR and brightness
 
