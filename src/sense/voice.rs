@@ -46,11 +46,16 @@ pub fn command(text: &str) -> Option<Heard> {
     }
 }
 
-/// Low-confidence matches are mostly music or talk that happens to sound
-/// like a phrase, so only High and Medium act.
-pub fn accepted(confidence: SpeechRecognitionConfidence) -> bool {
+/// The lowest raw score a Low-confidence match needs to act. On 21 Dec 2026,
+/// at the desk on the Umik-1, "connect Muso" scored 0.13 to 0.27, always Low,
+/// while 20 s of ordinary talk with near words ("connect", "museum",
+/// "disconnected") only ever came back Rejected at 0.0.
+const LOW_FLOOR: f64 = 0.1;
+
+pub fn accepted(confidence: SpeechRecognitionConfidence, raw: f64) -> bool {
     confidence == SpeechRecognitionConfidence::High
         || confidence == SpeechRecognitionConfidence::Medium
+        || (confidence == SpeechRecognitionConfidence::Low && raw >= LOW_FLOOR)
 }
 
 /// Waits after a failed start: 30 s, doubling to at most 10 min, so a missing
@@ -126,9 +131,9 @@ fn listen(
         let result = args.Result()?;
         let text = result.Text()?.to_string();
         let confidence = result.Confidence()?;
-        let act =
-            accepted(confidence) && result.Status()? == SpeechRecognitionResultStatus::Success;
         let raw = result.RawConfidence().unwrap_or(0.0);
+        let act =
+            accepted(confidence, raw) && result.Status()? == SpeechRecognitionResultStatus::Success;
         // Background sound arrives as a rejected result with no text, every
         // few seconds while anything plays.
         if text.is_empty() {
@@ -183,11 +188,12 @@ mod tests {
     }
 
     #[test]
-    fn only_high_and_medium_confidence_act() {
-        assert!(accepted(SpeechRecognitionConfidence::High));
-        assert!(accepted(SpeechRecognitionConfidence::Medium));
-        assert!(!accepted(SpeechRecognitionConfidence::Low));
-        assert!(!accepted(SpeechRecognitionConfidence::Rejected));
+    fn low_confidence_acts_only_above_the_floor() {
+        assert!(accepted(SpeechRecognitionConfidence::High, 0.0));
+        assert!(accepted(SpeechRecognitionConfidence::Medium, 0.0));
+        assert!(accepted(SpeechRecognitionConfidence::Low, 0.13));
+        assert!(!accepted(SpeechRecognitionConfidence::Low, 0.05));
+        assert!(!accepted(SpeechRecognitionConfidence::Rejected, 0.5));
     }
 
     #[test]
