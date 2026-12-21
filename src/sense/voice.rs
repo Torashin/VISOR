@@ -126,8 +126,16 @@ fn listen(
         let result = args.Result()?;
         let text = result.Text()?.to_string();
         let confidence = result.Confidence()?;
-        let act = accepted(confidence) && result.Status()? == SpeechRecognitionResultStatus::Success;
-        tracing::info!(%text, ?confidence, raw = result.RawConfidence().unwrap_or(0.0), act, "voice: heard");
+        let act =
+            accepted(confidence) && result.Status()? == SpeechRecognitionResultStatus::Success;
+        let raw = result.RawConfidence().unwrap_or(0.0);
+        // Background sound arrives as a rejected result with no text, every
+        // few seconds while anything plays.
+        if text.is_empty() {
+            tracing::trace!(?confidence, raw, "voice: rejected sound");
+        } else {
+            tracing::info!(%text, ?confidence, raw, act, "voice: heard");
+        }
         if act && let Some(heard) = command(&text) {
             on_heard(heard);
         }
