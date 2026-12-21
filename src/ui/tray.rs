@@ -1,3 +1,4 @@
+use crate::actions::muso_link;
 use crate::actions::overlay;
 use crate::actions::{DisplayRequest, Resolver};
 use crate::app::wake_images::WakeImages;
@@ -133,6 +134,8 @@ pub struct TrayStatus {
     /// This VISOR's single-instance marker. A second launch signals it to
     /// ask for the tuning window.
     pub instance: Option<crate::app::instance::Instance>,
+    /// Personal branch: connects and disconnects the Mu-so.
+    pub speaker_link: Option<crate::actions::muso_link::SpeakerLink>,
 }
 
 /// Owns the Win32 message pump. Blocks until the user quits.
@@ -159,6 +162,8 @@ pub fn run(
     let reload = MenuItem::new("Reload config", true, None);
     let check_cam = MenuItem::new("Check camera", true, None);
     let test_chime = MenuItem::new("Test chime", true, None);
+    let mut speaker_label = muso_link::menu_label(muso_link::LinkState::Unknown);
+    let speaker = MenuItem::new(speaker_label, status.speaker_link.is_some(), None);
     let tuning = MenuItem::new("Tuning window…", true, None);
     let autostart_value = crate::app::autostart::RunValue::user();
     let autostart = CheckMenuItem::new(
@@ -174,6 +179,7 @@ pub fn run(
         &resume,
         &check_cam,
         &test_chime,
+        &speaker,
         &reload,
         &autostart,
         &quit,
@@ -249,6 +255,21 @@ pub fn run(
             show_tuning();
         }
 
+        if let Some(link) = &status.speaker_link {
+            if status
+                .instance
+                .as_ref()
+                .is_some_and(|i| i.speaker_requested())
+            {
+                link.request(muso_link::LinkRequest::Toggle);
+            }
+            let label = muso_link::menu_label(link.state());
+            if label != speaker_label {
+                speaker.set_text(label);
+                speaker_label = label;
+            }
+        }
+
         while let Ok(ev) = menu_rx.try_recv() {
             let cmd = if ev.id == *pause.id() {
                 Some(Command::Pause)
@@ -271,6 +292,11 @@ pub fn run(
                 Some(Command::CheckCamera)
             } else if ev.id == *test_chime.id() {
                 Some(Command::TestChime)
+            } else if ev.id == *speaker.id() {
+                if let Some(link) = &status.speaker_link {
+                    link.request(muso_link::LinkRequest::Toggle);
+                }
+                None
             } else if ev.id == *quit.id() {
                 Some(Command::Quit)
             } else {

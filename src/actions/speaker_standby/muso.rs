@@ -133,6 +133,47 @@ impl MuSo {
         })
     }
 
+    /// If another device holds the Bluetooth link, put the speaker in standby,
+    /// which drops it, and say so. A speaker already in standby, or one that
+    /// does not answer BTSTATUS in time, is left as it is.
+    pub(super) fn release_bluetooth(ip: Ipv4Addr) -> io::Result<bool> {
+        let mut speaker = Self::connect(ip)?;
+        speaker.tunnel("GETSTANDBYSTATUS")?;
+        speaker.tunnel("BTSTATUS")?;
+        let start = Instant::now();
+        let mut sent = false;
+        loop {
+            let now = Instant::now();
+            speaker.read(now)?;
+            let replies = &speaker.replies;
+            if sent && (replies.standby_accepted || replies.standby == Some(true)) {
+                return Ok(true);
+            }
+            if !sent {
+                match (replies.standby, replies.bt_sender) {
+                    (Some(true), _) | (Some(false), Some(false)) => return Ok(false),
+                    (Some(false), Some(true)) => {
+                        speaker.tunnel(STANDBY_ON)?;
+                        speaker.tunnel("GETSTANDBYSTATUS")?;
+                        sent = true;
+                    }
+                    _ => {}
+                }
+            }
+            if now.saturating_duration_since(start) >= TIMEOUT {
+                return if sent {
+                    Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "Mu-so did not confirm standby",
+                    ))
+                } else {
+                    Ok(false)
+                };
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     pub(super) fn standby(&mut self) -> io::Result<()> {
         self.tunnel(STANDBY_ON)?;
         self.query_at = Instant::now();
@@ -185,6 +226,8 @@ struct Replies {
     last_input: Option<Instant>,
     bt_quiet: bool,
     last_bt: Option<Instant>,
+    /// Whether a device holds the Bluetooth link (CON rather than PAIR).
+    bt_sender: Option<bool>,
     standby_accepted: bool,
 }
 
@@ -322,6 +365,7 @@ impl Replies {
             Some("BTSTATUS") => {
                 let link = words.nth(1);
                 let play = words.next();
+                self.bt_sender = link.map(|link| link == "CON");
                 self.bt_quiet =
                     link != Some("CON") || matches!(play, Some("STOPPED" | "PAUSED" | "IDLE"));
                 self.last_bt = Some(now);

@@ -217,6 +217,20 @@ fn on_bluetooth_btstatus_says_whether_any_sender_is_playing() {
 }
 
 #[test]
+fn btstatus_says_whether_another_device_holds_the_link() {
+    let now = Instant::now();
+    let mut replies = Replies::default();
+    assert_eq!(replies.bt_sender, None);
+    for (line, sender) in [
+        ("#NVM BTSTATUS READY CON PLAYING AAC OPEN", true),
+        ("#NVM BTSTATUS READY PAIR STOPPED NONE OPEN", false),
+    ] {
+        replies.status(line, now).unwrap();
+        assert_eq!(replies.bt_sender, Some(sender), "{line}");
+    }
+}
+
+#[test]
 fn standby_is_held_until_both_windows_and_the_speaker_are_quiet() {
     use super::super::hold_reason;
     assert_eq!(hold_reason(true, true, Playback::Quiet, false), None);

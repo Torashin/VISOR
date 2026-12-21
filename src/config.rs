@@ -14,7 +14,17 @@ pub struct Config {
     pub ui: UiConfig,
     pub chime: ChimeConfig,
     pub speaker_standby: SpeakerStandbyConfig,
+    pub voice: VoiceConfig,
     pub log: LogConfig,
+}
+
+/// Personal branch: spoken "connect Muso" / "disconnect Muso". Off by
+/// default because it keeps the microphone open while VISOR runs. Read at
+/// startup only.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VoiceConfig {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -195,7 +195,11 @@ pub fn speakers() -> windows::core::Result<Vec<(String, bool)>> {
 }
 
 /// Wait up to `timeout` for `ready`, checking every `step`.
-fn wait_until(timeout: Duration, step: Duration, mut ready: impl FnMut() -> bool) -> bool {
+pub(super) fn wait_until(
+    timeout: Duration,
+    step: Duration,
+    mut ready: impl FnMut() -> bool,
+) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         if ready() {
@@ -221,8 +225,8 @@ pub(super) mod win {
         eRender,
     };
     use windows::Win32::Media::KernelStreaming::{
-        IKsControl, KSIDENTIFIER, KSIDENTIFIER_0, KSIDENTIFIER_0_0, KSPROPERTY_ONESHOT_RECONNECT,
-        KSPROPERTY_TYPE_GET, KSPROPSETID_BtAudio,
+        IKsControl, KSIDENTIFIER, KSIDENTIFIER_0, KSIDENTIFIER_0_0, KSPROPERTY_BTAUDIO,
+        KSPROPERTY_ONESHOT_RECONNECT, KSPROPERTY_TYPE_GET, KSPROPSETID_BtAudio,
     };
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
     use windows::core::{Interface, PCWSTR, PWSTR, Result};
@@ -245,7 +249,7 @@ pub(super) mod win {
 
             if device.GetState()? != DEVICE_STATE_ACTIVE {
                 tracing::info!(speaker = %name, "chime: speaker not connected; asking it to connect");
-                if let Err(e) = request_reconnect(&devices, &device) {
+                if let Err(e) = bt_oneshot(&devices, &device, KSPROPERTY_ONESHOT_RECONNECT) {
                     tracing::warn!(speaker = %name, error = %e,
                         "chime: speaker is not connected and could not be asked to reconnect \
                          (only paired Bluetooth audio devices can be)");
@@ -278,7 +282,7 @@ pub(super) mod win {
     /// The endpoint the config names, with its display name. Logs every
     /// candidate when nothing matches, so the user can copy the right name
     /// out of the log.
-    unsafe fn find(
+    pub(in crate::actions) unsafe fn find(
         devices: &IMMDeviceEnumerator,
         wanted: &str,
     ) -> Result<Option<(IMMDevice, String)>> {
@@ -332,7 +336,7 @@ pub(super) mod win {
     }
 
     /// Copy a COM-allocated string and free it.
-    unsafe fn take_pwstr(p: PWSTR) -> Vec<u16> {
+    pub(in crate::actions) unsafe fn take_pwstr(p: PWSTR) -> Vec<u16> {
         unsafe {
             let mut v = p.as_wide().to_vec();
             v.push(0);
@@ -341,7 +345,8 @@ pub(super) mod win {
         }
     }
 
-    /// Ask Windows to reconnect a paired Bluetooth audio device.
+    /// Ask Windows to reconnect a paired Bluetooth audio device, or with
+    /// `KSPROPERTY_ONESHOT_DISCONNECT` to drop it.
     ///
     /// There is no public "connect this speaker" API. What Settings and tools
     /// like ToothTray use is the Bluetooth audio driver's own one-shot
@@ -349,7 +354,11 @@ pub(super) mod win {
     /// to the kernel-streaming filter behind it, and send
     /// `KSPROPERTY_ONESHOT_RECONNECT` to that. It fails cleanly for anything
     /// that is not a Bluetooth audio device.
-    unsafe fn request_reconnect(devices: &IMMDeviceEnumerator, endpoint: &IMMDevice) -> Result<()> {
+    pub(in crate::actions) unsafe fn bt_oneshot(
+        devices: &IMMDeviceEnumerator,
+        endpoint: &IMMDevice,
+        oneshot: KSPROPERTY_BTAUDIO,
+    ) -> Result<()> {
         unsafe {
             let topology: IDeviceTopology = endpoint.Activate(CLSCTX_ALL, None)?;
             let connector = topology.GetConnector(0)?;
@@ -362,7 +371,7 @@ pub(super) mod win {
                 Anonymous: KSIDENTIFIER_0 {
                     Anonymous: KSIDENTIFIER_0_0 {
                         Set: KSPROPSETID_BtAudio,
-                        Id: KSPROPERTY_ONESHOT_RECONNECT.0 as u32,
+                        Id: oneshot.0 as u32,
                         Flags: KSPROPERTY_TYPE_GET,
                     },
                 },

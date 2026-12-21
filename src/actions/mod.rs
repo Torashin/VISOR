@@ -9,6 +9,7 @@ pub mod broadcast;
 pub mod chime;
 pub mod ddc;
 pub mod monitors;
+pub mod muso_link;
 pub mod overlay;
 pub mod power;
 mod rescan;

@@ -16,6 +16,12 @@ const RETRY: Duration = Duration::from_secs(5);
 
 type Request = (u64, Option<SpeakerStandbyConfig>);
 
+/// Drop whatever device holds the Mu-so's Bluetooth link, by putting the
+/// speaker in standby. Says whether it had to.
+pub(crate) fn release_bluetooth(ip: Ipv4Addr) -> std::io::Result<bool> {
+    MuSo::release_bluetooth(ip)
+}
+
 pub struct SpeakerStandby {
     tx: Sender<Request>,
     revision: Arc<AtomicU64>,

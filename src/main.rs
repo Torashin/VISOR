@@ -67,7 +67,8 @@ fn main() {
 
     // One VISOR per session. A second launch (often a double-click while
     // autostart already started one) asks the first to show its window.
-    let instance = match visor::app::instance::claim() {
+    let speaker_toggle = visor::app::instance::wants_speaker_toggle(std::env::args());
+    let instance = match visor::app::instance::claim(speaker_toggle) {
         visor::app::instance::Claim::First(i) => Some(i),
         visor::app::instance::Claim::AlreadyRunning => {
             tracing::info!("VISOR is already running; asked it to show its window");
@@ -118,6 +119,34 @@ fn main() {
     // Only the engine owns the camera, so only it can answer "can you see me?".
     // It publishes the verdict here for the tray to display.
     let check: visor::core::engine::CheckSlot = Arc::new(std::sync::Mutex::new(None));
+
+    // Personal branch: the Mu-so link, driven by the tray, the desktop
+    // shortcut and, when turned on, spoken commands.
+    let speaker_link = match visor::actions::muso_link::SpeakerLink::spawn(Arc::clone(&check)) {
+        Ok(link) => Some(link),
+        Err(error) => {
+            tracing::warn!(%error, "speaker link could not start");
+            None
+        }
+    };
+    if let Some(link) = &speaker_link {
+        if speaker_toggle {
+            link.request(visor::actions::muso_link::LinkRequest::Toggle);
+        }
+        if cfg.voice.enabled {
+            let link = link.clone();
+            let started = visor::sense::voice::spawn(move |heard| {
+                use visor::actions::muso_link::LinkRequest;
+                link.request(match heard {
+                    visor::sense::voice::Heard::Connect => LinkRequest::Connect,
+                    visor::sense::voice::Heard::Disconnect => LinkRequest::Disconnect,
+                });
+            });
+            if let Err(error) = started {
+                tracing::warn!(%error, "voice commands could not start");
+            }
+        }
+    }
 
     // Ruling F10: `MediaCapture` (and so `WinRtCamera`) is not `Send` --
     // verified in task 12, the same shape of problem as `PHYSICAL_MONITOR` in
@@ -187,6 +216,7 @@ fn main() {
                 wake_images,
                 log,
                 instance,
+                speaker_link,
             },
             level_rx,
             &mut resolver,

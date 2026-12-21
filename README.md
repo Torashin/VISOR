@@ -243,6 +243,9 @@ the key name or mouse action and movement size. These input wakes save no image.
 Audio samples and camera frames stay on the PC. VISOR uses the network for
 playback status and standby commands for an explicitly configured speaker on
 the local network.
+With `[voice] enabled = true` (personal branch), VISOR keeps the default
+microphone open. Windows' offline recognizer listens only for the speaker
+phrases. VISOR logs each phrase it hears, and no audio is kept or sent anywhere.
 
 During normal monitoring, VISOR opens the camera after `idle_grace` seconds
 without keyboard or mouse input and closes it when you use either. The tuning
@@ -364,6 +367,40 @@ VISOR put it there. The log says why standby is held ("Mu-so standby held")
 each time the reason changes.
 If VISOR cannot find the output, check its name in Windows **Settings > System > Sound**.
 Update `windows_output` to match part of that name.
+
+### Connecting the Mu-so (personal branch)
+
+This section describes the `personal/muso-connect` branch, which sits on top
+of `main`. It connects this PC to the Mu-so over Bluetooth in three ways:
+
+- **Tray menu:** **Connect Mu-so** or **Disconnect Mu-so**, whichever applies.
+- **Desktop shortcut:** a shortcut to `visor.exe --speaker-toggle`. Starting
+  VISOR this way asks the running copy to connect or disconnect, and then
+  exits. If VISOR is not running, it starts and connects.
+- **Voice:** say "connect Muso" or "disconnect Muso". Off by default. Turn it
+  on with `[voice] enabled = true` in `config.toml`, then restart VISOR.
+
+To connect, VISOR asks the Mu-so whether another device, such as a phone,
+holds its Bluetooth link. If one does, VISOR puts the speaker in standby,
+which drops that device. Windows then connects the PC, which wakes the
+speaker. VISOR makes the Mu-so the default output for apps and media, and
+plays the greeting chime on it to confirm. Calls keep their own device.
+
+When the Mu-so disconnects, whether you asked or another device took it over,
+Windows sound goes back to the output it used before. The result shows in the
+tray icon's tooltip for 12 seconds, and in the log.
+
+The device is the one `[speaker_standby] windows_output` names, and the
+standby check uses `mu_so_address`. Without an address VISOR still connects,
+but it cannot take the speaker over from another device.
+
+```toml
+[voice]
+enabled = true   # listen for "connect Muso" and "disconnect Muso"
+```
+
+A config with a `[voice]` section only loads in this branch's build. The main
+build rejects the unknown section and falls back to its defaults.
 
 ## Config and log
 
