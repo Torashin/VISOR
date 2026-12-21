@@ -22,6 +22,11 @@ pub(crate) fn release_bluetooth(ip: Ipv4Addr) -> std::io::Result<bool> {
     MuSo::release_bluetooth(ip)
 }
 
+/// Put the Mu-so in standby, which also drops any Bluetooth link.
+pub(crate) fn sleep(ip: Ipv4Addr) -> std::io::Result<()> {
+    MuSo::sleep(ip)
+}
+
 pub struct SpeakerStandby {
     tx: Sender<Request>,
     revision: Arc<AtomicU64>,

@@ -387,12 +387,15 @@ speaker. VISOR makes the Mu-so the default output for apps and media, and
 plays the greeting chime on it to confirm. Calls keep their own device.
 
 When the Mu-so disconnects, whether you asked or another device took it over,
-Windows sound goes back to the output it used before. The result shows in the
-tray icon's tooltip for 12 seconds, and in the log.
+Windows sound goes back to the output it used before. When you disconnect
+the PC, VISOR also puts the Mu-so in standby. It does this only when the PC
+held the link, so a disconnect never stops a phone's music. The result shows
+in the tray icon's tooltip for 12 seconds, and in the log.
 
 The device is the one `[speaker_standby] windows_output` names, and the
-standby check uses `mu_so_address`. Without an address VISOR still connects,
-but it cannot take the speaker over from another device.
+standby commands use `mu_so_address`. Without an address VISOR still connects
+and disconnects, but it cannot take the speaker over from another device or
+put it in standby.
 
 ```toml
 [voice]

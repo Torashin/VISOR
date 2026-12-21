@@ -257,6 +257,28 @@ fn a_standby_change_is_accepted_or_refused() {
 }
 
 #[test]
+fn sleep_waits_for_the_speaker_to_confirm_standby() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", PORT)).unwrap();
+    let speaker = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut sent = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        // RequestAPIVersion, PRODUCT, SETUNSOLICITED, SETSTANDBY ON, GETSTANDBYSTATUS.
+        while sent.windows(9).filter(|w| w == b"<command>").count() < 5 {
+            let count = socket.read(&mut buffer).unwrap();
+            sent.extend_from_slice(&buffer[..count]);
+        }
+        socket
+            .write_all(xml_event("#NVM SETSTANDBY OK\r\n").as_bytes())
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+    });
+    MuSo::sleep(Ipv4Addr::LOCALHOST).unwrap();
+    speaker.join().unwrap();
+}
+
+#[test]
 fn the_first_generation_wire_command_requests_network_standby() {
     assert_eq!(
         tunnel_xml(STANDBY_ON, 4).unwrap(),

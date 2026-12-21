@@ -141,34 +141,45 @@ impl MuSo {
         speaker.tunnel("GETSTANDBYSTATUS")?;
         speaker.tunnel("BTSTATUS")?;
         let start = Instant::now();
-        let mut sent = false;
         loop {
             let now = Instant::now();
             speaker.read(now)?;
-            let replies = &speaker.replies;
-            if sent && (replies.standby_accepted || replies.standby == Some(true)) {
-                return Ok(true);
-            }
-            if !sent {
-                match (replies.standby, replies.bt_sender) {
-                    (Some(true), _) | (Some(false), Some(false)) => return Ok(false),
-                    (Some(false), Some(true)) => {
-                        speaker.tunnel(STANDBY_ON)?;
-                        speaker.tunnel("GETSTANDBYSTATUS")?;
-                        sent = true;
-                    }
-                    _ => {}
+            match (speaker.replies.standby, speaker.replies.bt_sender) {
+                (Some(true), _) | (Some(false), Some(false)) => return Ok(false),
+                (Some(false), Some(true)) => {
+                    speaker.tunnel(STANDBY_ON)?;
+                    speaker.tunnel("GETSTANDBYSTATUS")?;
+                    return speaker.await_standby(start).map(|()| true);
                 }
+                _ => {}
             }
             if now.saturating_duration_since(start) >= TIMEOUT {
-                return if sent {
-                    Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "Mu-so did not confirm standby",
-                    ))
-                } else {
-                    Ok(false)
-                };
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Put the speaker in standby and wait until it confirms.
+    pub(super) fn sleep(ip: Ipv4Addr) -> io::Result<()> {
+        let mut speaker = Self::connect(ip)?;
+        speaker.tunnel(STANDBY_ON)?;
+        speaker.tunnel("GETSTANDBYSTATUS")?;
+        speaker.await_standby(Instant::now())
+    }
+
+    fn await_standby(&mut self, start: Instant) -> io::Result<()> {
+        loop {
+            let now = Instant::now();
+            self.read(now)?;
+            if self.replies.standby_accepted || self.replies.standby == Some(true) {
+                return Ok(());
+            }
+            if now.saturating_duration_since(start) >= TIMEOUT {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Mu-so did not confirm standby",
+                ));
             }
             std::thread::sleep(Duration::from_millis(50));
         }

@@ -4,7 +4,7 @@
 //!
 //! Connecting takes the speaker over from any other device: if one holds its
 //! Bluetooth link, the speaker is put in standby first, which drops it, and
-//! the PC's connection wakes it again.
+//! the PC's connection wakes it again. Disconnecting puts it back in standby.
 
 mod policy;
 
@@ -299,10 +299,16 @@ impl Link {
             !self.active(id)
         });
         self.restore_output();
-        if gone {
-            Ok("Mu-so disconnected".into())
-        } else {
-            Err("still connected after 10 s".into())
+        if !gone {
+            return Err("still connected after 10 s".into());
+        }
+        let cfg = Config::load_or_default(&Config::default_path());
+        let Some(ip) = cfg.speaker_standby.effective() else {
+            return Ok("Mu-so disconnected".into());
+        };
+        match super::speaker_standby::sleep(ip) {
+            Ok(()) => Ok("Mu-so disconnected and asleep".into()),
+            Err(error) => Ok(format!("Mu-so disconnected, but still awake ({error})")),
         }
     }
 }
