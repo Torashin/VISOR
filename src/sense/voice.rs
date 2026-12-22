@@ -12,11 +12,15 @@ use windows::Media::SpeechRecognition::{
     SpeechContinuousRecognitionCompletedEventArgs,
     SpeechContinuousRecognitionResultGeneratedEventArgs, SpeechContinuousRecognitionSession,
     SpeechRecognitionConfidence, SpeechRecognitionListConstraint, SpeechRecognitionResultStatus,
-    SpeechRecognizer,
+    SpeechRecognizer, SpeechRecognizerStateChangedEventArgs,
 };
 use windows::core::HSTRING;
 
 const SPEAKER_NAMES: [&str; 3] = ["Muso", "Mu so", "Moo so"];
+/// A session can go deaf without ending: on 21 Dec 2026 one heard nothing for
+/// 30 hours after working, with no Completed event, while a new one heard at
+/// once. Starting a fresh session this often bounds how long that lasts.
+const REFRESH: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Heard {
@@ -82,10 +86,12 @@ pub fn spawn(on_heard: impl Fn(Heard) + Send + Sync + 'static) -> std::io::Resul
                 tracing::warn!(hr = ?com, "voice: COM unavailable; no spoken commands this run");
                 return;
             }
+            tracing::info!(phrases = ?phrases(), "voice: listening");
             let mut failures = 0;
             loop {
-                match listen(std::sync::Arc::clone(&on_heard)) {
-                    Ok(status) => {
+                match listen(std::sync::Arc::clone(&on_heard), REFRESH) {
+                    Ok(None) => failures = 0,
+                    Ok(Some(status)) => {
                         failures = 0;
                         tracing::info!(?status, "voice: listening stopped; restarting");
                         std::thread::sleep(Duration::from_secs(2));
@@ -102,10 +108,12 @@ pub fn spawn(on_heard: impl Fn(Heard) + Send + Sync + 'static) -> std::io::Resul
         .map(|_| ())
 }
 
-/// One recognition session, from start until Windows ends it.
+/// One recognition session, until Windows ends it (its status) or `refresh`
+/// passes (None).
 fn listen(
     on_heard: std::sync::Arc<impl Fn(Heard) + Send + Sync + 'static>,
-) -> windows::core::Result<SpeechRecognitionResultStatus> {
+    refresh: Duration,
+) -> windows::core::Result<Option<SpeechRecognitionResultStatus>> {
     let recognizer = SpeechRecognizer::new()?;
     let list: Vec<HSTRING> = phrases().iter().map(HSTRING::from).collect();
     let constraint = SpeechRecognitionListConstraint::Create(&IIterable::try_from(list)?)?;
@@ -118,6 +126,15 @@ fn listen(
         ));
     }
 
+    recognizer.StateChanged(&TypedEventHandler::<
+        SpeechRecognizer,
+        SpeechRecognizerStateChangedEventArgs,
+    >::new(|_, args| {
+        if let Some(args) = args.as_ref() {
+            tracing::trace!(state = ?args.State()?, "voice: recognizer state");
+        }
+        Ok(())
+    }))?;
     let session = recognizer.ContinuousRecognitionSession()?;
     // The default stops listening after a short silence.
     let _ = session.SetAutoStopSilenceTimeout(TimeSpan::from(Duration::from_secs(24 * 3600)));
@@ -159,13 +176,19 @@ fn listen(
         Ok(())
     }))?;
     session.StartAsync()?.get()?;
-    tracing::info!(phrases = ?phrases(), "voice: listening");
+    tracing::debug!("voice: session started");
     // The recognizer must stay alive while the session runs.
-    let status = done_rx
-        .recv()
-        .unwrap_or(SpeechRecognitionResultStatus::Unknown);
+    let ended = match done_rx.recv_timeout(refresh) {
+        Ok(status) => Some(status),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            session.CancelAsync()?.get()?;
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            None
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Some(SpeechRecognitionResultStatus::Unknown),
+    };
     drop(recognizer);
-    Ok(status)
+    Ok(ended)
 }
 
 #[cfg(test)]
@@ -185,6 +208,27 @@ mod tests {
         assert_eq!(command("Connect Muso."), Some(Heard::Connect));
         assert_eq!(command("play music"), None);
         assert_eq!(command(""), None);
+    }
+
+    #[test]
+    #[ignore = "opens the default microphone"]
+    fn a_session_is_replaced_after_the_refresh_time() {
+        // SAFETY: COM for this test thread, which owns the recognizer.
+        unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            )
+            .ok()
+            .unwrap();
+        }
+        let on_heard = std::sync::Arc::new(|_: Heard| {});
+        for _ in 0..2 {
+            let started = std::time::Instant::now();
+            let ended = listen(std::sync::Arc::clone(&on_heard), Duration::from_secs(2)).unwrap();
+            assert_eq!(ended, None);
+            assert!(started.elapsed() < Duration::from_secs(8));
+        }
     }
 
     #[test]
